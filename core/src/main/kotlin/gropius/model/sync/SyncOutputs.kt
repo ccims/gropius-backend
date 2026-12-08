@@ -64,14 +64,23 @@ class SyncNotification(
 @GraphQLDescription("Sync status of an IMSProject")
 class IMSProjectSyncStatus(
     @GraphQLDescription(
-        """Start of the last completed sync cycle, as reported by the sync service (state key `status`),
+        """End of the last sync cycle (successful or not), as reported by the sync service (state key `status`),
         null if unknown"""
     )
     val lastCycleAt: OffsetDateTime?,
-    @GraphQLDescription("Last error reported by the sync service, null if the last cycle succeeded or unknown")
+    @GraphQLDescription(
+        """Last error reported by the sync service, null if no cycle failed so far (or unknown).
+        Kept after later successful cycles: use `failing` to tell a current failure from a past one."""
+    )
     val lastError: String?,
     @GraphQLDescription("When the last error occurred")
     val lastErrorAt: OffsetDateTime?,
+    @GraphQLDescription("End of the last successful sync cycle, null if unknown or no cycle succeeded so far")
+    val lastSuccessAt: OffsetDateTime?,
+    @GraphQLDescription("Number of failed cycles since the last successful cycle (0 if the last cycle succeeded)")
+    val consecutiveFailures: Int,
+    @GraphQLDescription("True if the last reported cycle failed (consecutiveFailures > 0)")
+    val failing: Boolean,
     @GraphQLDescription("Number of issue links per state")
     val issueLinks: List<SyncLinkStateCount>,
     @GraphQLDescription("Number of comment links")

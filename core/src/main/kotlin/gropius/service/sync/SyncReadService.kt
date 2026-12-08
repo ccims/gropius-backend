@@ -123,20 +123,58 @@ class SyncReadService(
             RETURN s.value AS status, links, open, last
             """.trimIndent(), mapOf("id" to imsProjectId, "stateKey" to "$imsProjectId|$STATUS_KEY")
         ).single()
-        val status = (record["status"] as String?)?.let { runCatching { objectMapper.readTree(it) }.getOrNull() }
-        fun text(name: String) = status?.get(name)?.takeIf { it.isString }?.asString()
+        val reported = parseStatus(record["status"] as String?)
         val links = (record["links"] as List<*>).map { it as String }
         val issueCounts = links.filter { it.startsWith("ISSUE|") }.groupingBy { it.substringAfter('|') }.eachCount()
         return IMSProjectSyncStatus(
-            lastCycleAt = text("lastCycleAt")?.let { runCatching { OffsetDateTime.parse(it) }.getOrNull() },
-            lastError = text("lastError"),
-            lastErrorAt = text("lastErrorAt")?.let { runCatching { OffsetDateTime.parse(it) }.getOrNull() },
+            lastCycleAt = reported.lastCycleAt,
+            lastError = reported.lastError,
+            lastErrorAt = reported.lastErrorAt,
+            lastSuccessAt = reported.lastSuccessAt,
+            consecutiveFailures = reported.consecutiveFailures,
+            failing = reported.consecutiveFailures > 0,
             issueLinks = issueCounts.mapNotNull { (state, count) ->
                 runCatching { SyncLinkStateCount(enumValueOf(state), count) }.getOrNull()
             }.sortedBy { it.state },
             commentLinks = links.count { it.startsWith("COMMENT|") },
             openNotifications = (record["open"] as Number?)?.toInt() ?: 0,
             lastNotificationAt = toOffsetDateTime(record["last"])
+        )
+    }
+
+    /**
+     * The part of the sync status reported by the sync service (state key [STATUS_KEY])
+     */
+    data class ReportedStatus(
+        val lastCycleAt: OffsetDateTime?,
+        val lastError: String?,
+        val lastErrorAt: OffsetDateTime?,
+        val lastSuccessAt: OffsetDateTime?,
+        val consecutiveFailures: Int
+    )
+
+    /**
+     * Parses the value of the state key [STATUS_KEY]. Values written by older sync services lack `lastSuccessAt` and
+     * `consecutiveFailures`; there a non-null `lastError` meant "the last cycle failed" (the error was cleared by the
+     * next successful cycle), so they are derived from it.
+     *
+     * @param value the raw JSON value, may be null or malformed
+     * @return the parsed status, all null / 0 if unknown
+     */
+    fun parseStatus(value: String?): ReportedStatus {
+        val status = value?.let { runCatching { objectMapper.readTree(it) }.getOrNull() }?.takeIf { it.isObject }
+        fun text(name: String) = status?.get(name)?.takeIf { it.isString }?.asString()
+        fun time(name: String) = text(name)?.let { runCatching { OffsetDateTime.parse(it) }.getOrNull() }
+        val lastError = text("lastError")
+        val lastCycleAt = time("lastCycleAt")
+        val failures = status?.get("consecutiveFailures")?.takeIf { it.isNumber }?.asInt()
+        val legacy = status != null && failures == null && !status.has("lastSuccessAt")
+        return ReportedStatus(
+            lastCycleAt = lastCycleAt,
+            lastError = lastError,
+            lastErrorAt = time("lastErrorAt"),
+            lastSuccessAt = time("lastSuccessAt") ?: if (legacy && lastError == null) lastCycleAt else null,
+            consecutiveFailures = (failures ?: if (lastError != null && legacy) 1 else 0).coerceAtLeast(0)
         )
     }
 
@@ -219,7 +257,8 @@ class SyncReadService(
     companion object {
         /**
          * State key (per IMSProject, see api-sync `syncSetState`) under which sync services report their status as JSON:
-         * `{"lastCycleAt": ISO-8601, "lastError": string|null, "lastErrorAt": ISO-8601|null}`
+         * `{"lastCycleAt": ISO-8601, "lastError": string|null, "lastErrorAt": ISO-8601|null,
+         * "lastSuccessAt": ISO-8601|null, "consecutiveFailures": int}` (the last two since 2026-12; see [parseStatus])
          */
         const val STATUS_KEY = "status"
     }

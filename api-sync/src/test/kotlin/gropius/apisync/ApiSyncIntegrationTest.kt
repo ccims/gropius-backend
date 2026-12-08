@@ -27,6 +27,9 @@ class ApiSyncIntegrationTest : ApiSyncTestBase() {
     lateinit var issueRepository: IssueRepository
 
     @Autowired
+    lateinit var syncReadService: gropius.service.sync.SyncReadService
+
+    @Autowired
     lateinit var neo4jClient: org.springframework.data.neo4j.core.ReactiveNeo4jClient
 
     /** Origins are global: unique host per test instance, so tests are independent of existing data */
@@ -422,6 +425,57 @@ class ApiSyncIntegrationTest : ApiSyncTestBase() {
         assertFalse(graphql(set, mapOf("p" to p, "v" to "2", "e" to "0")).path("syncSetState").asBoolean())
         assertTrue(graphql(set, mapOf("p" to p, "v" to "2", "e" to "1")).path("syncSetState").asBoolean())
         assertEquals("2", graphql(get, mapOf("p" to p)).path("syncState").asString())
+    }
+
+    @Test
+    fun `sync status keeps the last error after recovery and reads the old status format`() {
+        val fixture = createFixture()
+        val p = fixture.imsProjectId
+        val set = """
+            mutation(${'$'}p: String!, ${'$'}v: String!, ${'$'}e: String) {
+              syncSetState(projectId: ${'$'}p, key: "status", value: ${'$'}v, expected: ${'$'}e)
+            }
+        """.trimIndent()
+        fun status() = runBlocking { syncReadService.status(p) }
+        val empty = status()
+        assertNull(empty.lastCycleAt)
+        assertNull(empty.lastSuccessAt)
+        assertFalse(empty.failing)
+        // old format (engine before 2026-12): lastError set = the last cycle failed
+        val oldFailed = """{"lastCycleAt":"2026-01-01T10:00:00Z","lastError":"boom","lastErrorAt":"2026-01-01T10:00:00Z"}"""
+        assertTrue(graphql(set, mapOf("p" to p, "v" to oldFailed, "e" to null)).path("syncSetState").asBoolean())
+        status().let {
+            assertTrue(it.failing)
+            assertEquals(1, it.consecutiveFailures)
+            assertEquals("boom", it.lastError)
+            assertNull(it.lastSuccessAt)
+        }
+        val oldOk = """{"lastCycleAt":"2026-01-01T11:00:00Z","lastError":null,"lastErrorAt":null}"""
+        assertTrue(graphql(set, mapOf("p" to p, "v" to oldOk, "e" to oldFailed)).path("syncSetState").asBoolean())
+        status().let {
+            assertFalse(it.failing)
+            assertEquals(OffsetDateTime.parse("2026-01-01T11:00:00Z"), it.lastSuccessAt)
+        }
+        // new format: recovered, the last error is kept
+        val recovered = """{"lastCycleAt":"2026-01-02T10:00:00Z","lastError":"boom","lastErrorAt":"2026-01-02T09:00:00Z",
+            "lastSuccessAt":"2026-01-02T10:00:00Z","consecutiveFailures":0}"""
+        assertTrue(graphql(set, mapOf("p" to p, "v" to recovered, "e" to oldOk)).path("syncSetState").asBoolean())
+        status().let {
+            assertFalse(it.failing)
+            assertEquals(0, it.consecutiveFailures)
+            assertEquals("boom", it.lastError)
+            assertEquals(OffsetDateTime.parse("2026-01-02T09:00:00Z"), it.lastErrorAt)
+            assertEquals(OffsetDateTime.parse("2026-01-02T10:00:00Z"), it.lastSuccessAt)
+        }
+        val failing = """{"lastCycleAt":"2026-01-02T12:00:00Z","lastError":"down","lastErrorAt":"2026-01-02T12:00:00Z",
+            "lastSuccessAt":"2026-01-02T10:00:00Z","consecutiveFailures":3}"""
+        assertTrue(graphql(set, mapOf("p" to p, "v" to failing, "e" to recovered)).path("syncSetState").asBoolean())
+        status().let {
+            assertTrue(it.failing)
+            assertEquals(3, it.consecutiveFailures)
+            assertEquals(OffsetDateTime.parse("2026-01-02T10:00:00Z"), it.lastSuccessAt)
+        }
+        assertEquals(0, syncReadService.parseStatus("not json").consecutiveFailures)
     }
 
     @Test
