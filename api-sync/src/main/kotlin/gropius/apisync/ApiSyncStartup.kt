@@ -11,8 +11,9 @@ import org.springframework.stereotype.Component
 
 /**
  * Startup tasks of api-sync: creates the sync constraints / indices (independent of
- * `GROPIUS_CORE_CREATE_INDICES_ON_STARTUP`), the instance id, and back-fills the change sequence of issues created
- * before the change feed existed (so `afterSequence = 0` returns all issues).
+ * `GROPIUS_CORE_CREATE_INDICES_ON_STARTUP`), the instance id, back-fills the indexed `claimedOrigin` of links written
+ * before it existed, and back-fills the change sequence of issues created before the change feed existed (so
+ * `afterSequence = 0` returns all issues).
  *
  * @param store sync storage
  * @param syncChangeService change sequence
@@ -33,6 +34,10 @@ class ApiSyncStartup(
         runBlocking {
             val instanceId = store.instanceId()
             logger.info("api-sync instance id: $instanceId")
+            val claims = store.backfillClaimedOrigins()
+            if (claims > 0) {
+                logger.info("Back-filled claimedOrigin of $claims sync links")
+            }
             if (properties.backfillSequences) {
                 val count = store.query(
                     """

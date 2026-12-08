@@ -30,6 +30,9 @@ class ApiSyncIntegrationTest : ApiSyncTestBase() {
     lateinit var syncReadService: gropius.service.sync.SyncReadService
 
     @Autowired
+    lateinit var syncStore: gropius.apisync.store.SyncStore
+
+    @Autowired
     lateinit var neo4jClient: org.springframework.data.neo4j.core.ReactiveNeo4jClient
 
     /** Origins are global: unique host per test instance, so tests are independent of existing data */
@@ -606,6 +609,50 @@ class ApiSyncIntegrationTest : ApiSyncTestBase() {
         assertFalse(graphql(delete, mapOf("id" to p3.path("id").asString())).path("syncDeleteLink").asBoolean())
         assertEquals(0, graphql(byState, mapOf("p" to fixture.imsProjectId, "s" to "PENDING")).path("syncLinksByState").size())
     }
+
+    @Test
+    fun `claimed origins are found across all IMSProjects of the instance`() {
+        val first = createFixture()
+        val second = createFixture()
+        val alice = ensureUser(first, "1", "alice")
+        val bob = ensureUser(second, "2", "bob")
+        val claimed = "testims:$host:issue:real-1"
+        val byClaim = "query(${'$'}o: String!) { syncLinksByClaimedOrigin(origin: ${'$'}o) { id projectId nativeId meta } }"
+        fun claimants() = graphql(byClaim, mapOf("o" to claimed)).path("syncLinksByClaimedOrigin")
+        assertEquals(0, claimants().size())
+        // the claiming item, imported in the first project (its own origin, the claim in meta)
+        val upsert = "mutation(${'$'}link: SyncLinkInput!) { syncUpsertLink(link: ${'$'}link) { $LINK_FIELDS } }"
+        val claimant = importIssue(first, "c-1", alice).path("link")
+        graphql(upsert, mapOf("link" to linkInput(claimant, mapOf("claimedOrigin" to claimed, "forwardImported" to true))))
+        val found = claimants()
+        assertEquals(1, found.size())
+        assertEquals(first.imsProjectId, found[0].path("projectId").asString())
+        assertEquals("c-1", found[0].path("nativeId").asString())
+        // a second claim in another project of the same instance
+        val other = importIssue(second, "c-2", bob).path("link")
+        graphql(upsert, mapOf("link" to linkInput(other, mapOf("claimedOrigin" to claimed))))
+        assertEquals(setOf(first.imsProjectId, second.imsProjectId), (0 until claimants().size()).map { claimants()[it].path("projectId").asString() }.toSet())
+        // dropping the claim from meta drops it from the lookup
+        graphql(upsert, mapOf("link" to linkInput(other, mapOf("forwardImported" to true))))
+        assertEquals(1, claimants().size())
+        // links written before the property existed are back-filled
+        runBlocking {
+            neo4jClient.query("MATCH (l:SyncLink {id: ${'$'}id}) REMOVE l.claimedOrigin")
+                .bind(claimant.path("id").asString()).to("id").run().awaitSingle()
+        }
+        assertEquals(0, claimants().size())
+        assertTrue(runBlocking { syncStore.backfillClaimedOrigins() } >= 1)
+        assertEquals(1, claimants().size())
+    }
+
+    /** The input of syncUpsertLink for an existing link (as returned with LINK_FIELDS), with another meta */
+    private fun linkInput(link: JsonNode, meta: Map<String, Any?>): Map<String, Any?> = mapOf(
+        "projectId" to link.path("projectId").asString(), "kind" to link.path("kind").asString(),
+        "nodeId" to link.path("nodeId").asString(), "nativeId" to link.path("nativeId").asString(),
+        "nativeNumber" to link.path("nativeNumber").asString(), "origin" to link.path("origin").asString(),
+        "hops" to link.path("hops").asInt(), "owned" to false, "trust" to "UNTRUSTED", "state" to "ACTIVE",
+        "decision" to "MARKER_UNTRUSTED", "meta" to meta
+    )
 
     private fun commentOn(issueId: String, fixture: Fixture, actor: String): String =
         applyChanges(issueId, fixture, listOf(commentAdded(at(1), actor, "pc-$issueId", "local-ish comment")))

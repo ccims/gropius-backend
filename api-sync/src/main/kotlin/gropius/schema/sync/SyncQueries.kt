@@ -48,6 +48,12 @@ class SyncQueries(
     suspend fun syncLinksByOrigin(projectId: String, origin: String): List<SyncLink> =
         store.findLinksByOrigin(projectId, origin)
 
+    @GraphQLDescription(
+        """All links, in any IMSProject of this Gropius instance, whose meta.claimedOrigin equals origin: items whose
+        untrusted marker claimed this origin (sync-core engine, CLAIMED_ORIGIN check). Oldest first."""
+    )
+    suspend fun syncLinksByClaimedOrigin(origin: String): List<SyncLink> = store.findLinksByClaimedOrigin(origin)
+
     @GraphQLDescription("All links of the IMSProject in a state, oldest first (e.g. PENDING create intents)")
     suspend fun syncLinksByState(projectId: String, state: SyncLinkState): List<SyncLink> {
         access.project(projectId)

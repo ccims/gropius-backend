@@ -46,7 +46,7 @@ data class LinkData(
  * Node schema (see also [SyncGraph]):
  * - `(:SyncLink {id, key, projectId, kind, nodeId, issueNodeId, nativeId, ..., base, meta (JSON strings)})`
  *   `-[:SYNC_LINK_PROJECT]->(:IMSProject)`, `-[:SYNC_LINK_NODE]->(:Issue|IssueComment)`; `key` =
- *   `projectId|kind|nativeId` is unique.
+ *   `projectId|kind|nativeId` is unique. `claimedOrigin` (indexed) mirrors `meta.claimedOrigin` (see [upsertLink]).
  * - `(:SyncState {key: projectId|name, projectId, name, value})`, `key` unique.
  * - `(:SyncNotification {id, projectId, issueId, severity, code, message, createdAt})`
  *   `-[:SYNC_NOTIFICATION_TARGET]->(:IMSProject|Issue)`.
@@ -85,6 +85,7 @@ class SyncStore(private val client: ReactiveNeo4jClient, private val objectMappe
             "CREATE INDEX sync_link_node IF NOT EXISTS FOR (l:${SyncGraph.LINK}) ON (l.nodeId)",
             "CREATE INDEX sync_link_issue_node IF NOT EXISTS FOR (l:${SyncGraph.LINK}) ON (l.issueNodeId)",
             "CREATE INDEX sync_link_origin IF NOT EXISTS FOR (l:${SyncGraph.LINK}) ON (l.projectId, l.origin)",
+            "CREATE INDEX sync_link_claimed_origin IF NOT EXISTS FOR (l:${SyncGraph.LINK}) ON (l.claimedOrigin)",
             "CREATE CONSTRAINT sync_state_key IF NOT EXISTS FOR (s:${SyncGraph.STATE}) REQUIRE s.key IS UNIQUE",
             "CREATE CONSTRAINT sync_instance_key IF NOT EXISTS FOR (s:${SyncGraph.INSTANCE}) REQUIRE s.key IS UNIQUE",
             "CREATE CONSTRAINT sync_ims_type_key IF NOT EXISTS FOR (s:${SyncGraph.IMS_TYPE}) REQUIRE s.imsType IS UNIQUE",
@@ -288,7 +289,8 @@ class SyncStore(private val client: ReactiveNeo4jClient, private val objectMappe
             "nativeAuthorIsBot" to data.nativeAuthorIsBot,
             "nativeCreatedAt" to data.nativeCreatedAt,
             "lastSyncedAt" to data.lastSyncedAt,
-            "meta" to objectMapper.writeValueAsString(data.meta ?: JsonNodeFactory.instance.objectNode())
+            "meta" to objectMapper.writeValueAsString(data.meta ?: JsonNodeFactory.instance.objectNode()),
+            "claimedOrigin" to claimedOrigin(data.meta)
         )
         val pendingKey = pendingKey(data.projectId, data.kind, data.nodeId)
         val key = data.nativeId?.let { linkKey(data.projectId, data.kind, it) }
@@ -366,6 +368,49 @@ class SyncStore(private val client: ReactiveNeo4jClient, private val objectMappe
             RETURN l {.*} AS link ORDER BY l.nativeCreatedAt, l.nativeId
             """.trimIndent(), mapOf("projectId" to projectId, "origin" to origin)
         ).map { toLink(it) }
+    }
+
+    /**
+     * The origin an untrusted marker claimed (`meta.claimedOrigin`, written by the engine), stored as an indexed
+     * property so that claims can be looked up instance-wide ([findLinksByClaimedOrigin])
+     */
+    private fun claimedOrigin(meta: JsonNode?): String? =
+        meta?.get(CLAIMED_ORIGIN)?.takeIf { it.isString }?.asString()?.takeIf { it.isNotEmpty() }
+
+    /**
+     * All links, in any IMSProject of this instance, whose `meta.claimedOrigin` equals the origin
+     */
+    suspend fun findLinksByClaimedOrigin(origin: String): List<SyncLink> {
+        return query(
+            """
+            MATCH (l:${SyncGraph.LINK} {claimedOrigin: ${'$'}origin})
+            RETURN l {.*} AS link ORDER BY l.createdAt, l.id
+            """.trimIndent(), mapOf("origin" to origin)
+        ).map { toLink(it) }
+    }
+
+    /**
+     * Sets `claimedOrigin` on links written before it was stored as a property (startup back-fill)
+     *
+     * @return the number of updated links
+     */
+    suspend fun backfillClaimedOrigins(): Int {
+        val records = query(
+            """
+            MATCH (l:${SyncGraph.LINK}) WHERE l.claimedOrigin IS NULL AND l.meta CONTAINS '"$CLAIMED_ORIGIN"'
+            RETURN l.id AS id, l.meta AS meta
+            """.trimIndent()
+        )
+        var count = 0
+        for (record in records) {
+            val origin = claimedOrigin((record["meta"] as String?)?.let { readJson(it) }) ?: continue
+            query(
+                "MATCH (l:${SyncGraph.LINK} {id: ${'$'}id}) SET l.claimedOrigin = ${'$'}origin",
+                mapOf("id" to record["id"], "origin" to origin)
+            )
+            count++
+        }
+        return count
     }
 
     /**
@@ -502,6 +547,9 @@ class SyncStore(private val client: ReactiveNeo4jClient, private val objectMappe
     companion object {
         /** Prefix of composite templated field properties */
         const val TEMPLATED_FIELDS_PREFIX = "templatedFields."
+
+        /** Link meta key of the origin an untrusted marker claimed (sync-core engine `Meta.CLAIMED_ORIGIN`) */
+        const val CLAIMED_ORIGIN = "claimedOrigin"
 
         /**
          * Converts a value returned by the driver to an [OffsetDateTime]
