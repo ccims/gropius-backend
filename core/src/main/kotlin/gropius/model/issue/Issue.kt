@@ -4,8 +4,17 @@ import com.expediagroup.graphql.generator.annotations.GraphQLDescription
 import com.expediagroup.graphql.generator.annotations.GraphQLIgnore
 import gropius.model.architecture.AffectedByIssue
 import gropius.model.architecture.IMSIssue
+import gropius.model.architecture.IMSProject
 import gropius.model.architecture.Trackable
 import gropius.model.common.AuditedNode
+import gropius.authorization.checkPermission
+import gropius.authorization.gropiusAuthorizationContext
+import gropius.model.sync.IssueSyncLink
+import gropius.model.sync.SyncNotification
+import gropius.model.sync.SyncProvenance
+import gropius.service.sync.SyncReadService
+import graphql.schema.DataFetchingEnvironment
+import org.springframework.beans.factory.annotation.Autowired
 import gropius.model.issue.timeline.*
 import gropius.model.template.*
 import gropius.model.user.User
@@ -68,7 +77,108 @@ class Issue(
         const val PINNED_ON = "PINNED_ON"
         const val AFFECTS = "AFFECTS"
         const val ISSUE_BOARD_ITEM = "ISSUE_BOARD_ITEM"
+        const val IMPORTED_FROM = "IMPORTED_FROM"
+        const val PUBLISHED_TO = "PUBLISHED_TO"
     }
+
+    @property:GraphQLDescription(
+        """Family identity of the Issue (origin id), set by the sync for imported Issues,
+        e.g. `github:github.com:issue:123`. Null for Issues created in this Gropius instance
+        (their origin is `gropius:<instanceId>:issue:<id>`).
+        """
+    )
+    @FilterProperty
+    var origin: String? = null
+
+    /**
+     * Additional origin ids of the same family (family union), stored list
+     */
+    @property:GraphQLIgnore
+    var originAliases: List<String>? = null
+
+    /**
+     * Provenance kind, `null` = LOCAL, see [SyncProvenance]
+     */
+    @property:GraphQLIgnore
+    var provenanceKind: String? = null
+
+    /**
+     * Id of the IMSProject this Issue was imported from (kept even if the IMSProject is deleted)
+     */
+    @property:GraphQLIgnore
+    var provenanceProjectId: String? = null
+
+    /**
+     * Native id of the source issue
+     */
+    @property:GraphQLIgnore
+    var provenanceNativeId: String? = null
+
+    /**
+     * Hops of the source issue
+     */
+    @property:GraphQLIgnore
+    var provenanceHops: Int? = null
+
+    /**
+     * Global change sequence, stamped on every save of this Issue (see SyncChangeService)
+     */
+    @property:GraphQLIgnore
+    var syncSequence: Long? = null
+
+    @GraphQLDescription("Additional origin ids of the same family (set by the sync).")
+    fun originAliases(): List<String> = originAliases ?: emptyList()
+
+    @GraphQLDescription("Provenance of the creation of this Issue (LOCAL or IMPORTED by a sync).")
+    fun provenance(): SyncProvenance =
+        SyncProvenance.fromStored(provenanceKind, provenanceProjectId, provenanceNativeId, provenanceHops)
+
+    @GraphQLDescription(
+        """Sync links of this Issue and its IssueComments: the native copies in IMSProjects.
+        Only links of IMSProjects the user can read are returned."""
+    )
+    suspend fun syncLinks(
+        dfe: DataFetchingEnvironment,
+        @GraphQLIgnore
+        @Autowired
+        syncReadService: SyncReadService
+    ): List<IssueSyncLink> {
+        return syncReadService.issueLinks(this, if (dfe.checkPermission) dfe.gropiusAuthorizationContext else null)
+    }
+
+    @GraphQLDescription(
+        """Sync notifications about this Issue, latest first.
+        Only notifications of IMSProjects the user can read are returned."""
+    )
+    suspend fun syncNotifications(
+        @GraphQLDescription("If true, also acknowledged notifications are returned, defaults to false")
+        includeAcknowledged: Boolean?,
+        @GraphQLDescription("Maximum number of notifications, defaults to 50")
+        first: Int?,
+        dfe: DataFetchingEnvironment,
+        @GraphQLIgnore
+        @Autowired
+        syncReadService: SyncReadService
+    ): List<SyncNotification> {
+        return syncReadService.notifications(
+            rawId, null, includeAcknowledged ?: false, first ?: 50,
+            if (dfe.checkPermission) dfe.gropiusAuthorizationContext else null
+        )
+    }
+
+    @NodeRelationship(IMPORTED_FROM, Direction.OUTGOING)
+    @GraphQLDescription("The IMSProject this Issue was imported from by a sync, null if created locally.")
+    @FilterProperty
+    val importedFrom by NodeProperty<IMSProject?>()
+
+    @NodeRelationship(PUBLISHED_TO, Direction.OUTGOING)
+    @GraphQLDescription(
+        """IMSProjects a user explicitly published this Issue to.
+        Allows the sync to export the Issue to IMSProjects with export policy LOCAL_ONLY.
+        """
+    )
+    @FilterProperty
+    val publishedTo by NodeSetProperty<IMSProject>()
 
     @NodeRelationship(BaseTemplate.USED_IN, Direction.INCOMING)
     @GraphQLDescription("The Template of this Issue.")

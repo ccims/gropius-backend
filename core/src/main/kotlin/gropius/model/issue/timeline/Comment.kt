@@ -1,6 +1,8 @@
 package gropius.model.issue.timeline
 
 import com.expediagroup.graphql.generator.annotations.GraphQLDescription
+import com.expediagroup.graphql.generator.annotations.GraphQLIgnore
+import gropius.model.sync.SyncProvenance
 import gropius.model.user.User
 import io.github.graphglue.model.*
 import java.time.OffsetDateTime
@@ -49,5 +51,46 @@ abstract class Comment(
     )
     @FilterProperty
     val bodyLastEditedBy by NodeProperty<User>()
+
+    /**
+     * Provenance kind of the latest body version, `null` = LOCAL.
+     * Reset to `null` whenever the body is changed by a LOCAL edit.
+     */
+    @property:GraphQLIgnore
+    var bodyProvenanceKind: String? = null
+
+    /**
+     * IMSProject id of the latest imported body version
+     */
+    @property:GraphQLIgnore
+    var bodyProvenanceProjectId: String? = null
+
+    /**
+     * Native id of the latest imported body version
+     */
+    @property:GraphQLIgnore
+    var bodyProvenanceNativeId: String? = null
+
+    /**
+     * Hops of the latest imported body version
+     */
+    @property:GraphQLIgnore
+    var bodyProvenanceHops: Int? = null
+
+    @GraphQLDescription("Provenance of the current body text (LOCAL or IMPORTED by a sync).")
+    fun bodyProvenance(): SyncProvenance = SyncProvenance.fromStored(
+        bodyProvenanceKind, bodyProvenanceProjectId, bodyProvenanceNativeId, bodyProvenanceHops
+    )
+
+    /**
+     * Marks the current body version as LOCAL
+     */
+    @GraphQLIgnore
+    fun resetBodyProvenance() {
+        bodyProvenanceKind = null
+        bodyProvenanceProjectId = null
+        bodyProvenanceNativeId = null
+        bodyProvenanceHops = null
+    }
 
 }

@@ -19,6 +19,7 @@ import gropius.model.user.User
 import gropius.model.user.permission.NodePermission
 import gropius.model.user.permission.TrackablePermission
 import gropius.repository.architecture.AffectedByIssueRepository
+import gropius.repository.architecture.IMSProjectRepository
 import gropius.repository.architecture.TrackableRepository
 import gropius.repository.common.NodeRepository
 import gropius.repository.findAllById
@@ -31,6 +32,7 @@ import gropius.repository.template.*
 import gropius.repository.user.UserRepository
 import gropius.service.NodeBatchUpdateContext
 import gropius.service.common.AuditedNodeService
+import gropius.service.sync.SyncChangeService
 import gropius.service.template.TemplateService
 import gropius.service.template.TemplatedNodeService
 import gropius.util.JsonNodeMapper
@@ -66,6 +68,9 @@ import kotlin.reflect.KMutableProperty0
  * @param commentRepository used to find [Comment]s by id
  * @param issueTemplateRepository used to find [IssueTemplate]s by id
  * @param nodeRepository used to delete [Node]s
+ * @param templateService used to validate template usage
+ * @param syncChangeService used to record tombstones of deleted [Issue]s for the sync change feed
+ * @param imsProjectRepository used to find IMSProjects by id
  */
 @Service
 class IssueService(
@@ -90,7 +95,9 @@ class IssueService(
     private val commentRepository: CommentRepository,
     private val issueTemplateRepository: IssueTemplateRepository,
     private val nodeRepository: NodeRepository,
-    private val templateService: TemplateService
+    private val templateService: TemplateService,
+    private val syncChangeService: SyncChangeService,
+    private val imsProjectRepository: IMSProjectRepository
 ) : AuditedNodeService<Issue, IssueRepository>(repository) {
 
     /**
@@ -488,6 +495,7 @@ class IssueService(
             issuesToSave += issue
         }
         repository.saveAll(issuesToSave).collectList().awaitSingle()
+        syncChangeService.recordIssueDeletion(node)
         return node.timelineItems() + node
     }
 
@@ -1963,6 +1971,7 @@ class IssueService(
             issueComment.body = newBodyValue
             issueComment.bodyLastEditedAt = atTime
             issueComment.bodyLastEditedBy().value = byUser
+            issueComment.resetBodyProvenance()
         }
         updateAuditedNode(issueComment, byUser, atTime)
     }
@@ -2033,6 +2042,7 @@ class IssueService(
             issue.bodyBody = newBodyValue
             body.bodyLastEditedAt = atTime
             body.bodyLastEditedBy().value = byUser
+            body.resetBodyProvenance()
         }
         updateAuditedNode(body, byUser, atTime)
     }
@@ -2072,6 +2082,58 @@ class IssueService(
         issueComment.isCommentDeleted = true
         issueComment.referencedArtefacts().clear()
         updateAuditedNode(issueComment, byUser, atTime)
+    }
+
+    /**
+     * Publishes an [Issue] to an IMSProject: records that a user explicitly wants the sync to export the [Issue] to
+     * the IMSProject (also allowed for IMSProjects with export policy LOCAL_ONLY).
+     * Checks the authorization status (MANAGE_ISSUES on the [Issue], READ on the IMSProject), and that the
+     * IMSProject syncs a Trackable the [Issue] is on.
+     *
+     * @param authorizationContext used to check for the required permission
+     * @param input defines the [Issue] and the IMSProject
+     * @return the updated [Issue]
+     */
+    suspend fun publishIssueToIMSProject(
+        authorizationContext: GropiusAuthorizationContext, input: PublishIssueToIMSProjectInput
+    ): Issue {
+        input.validate()
+        val issue = repository.findById(input.issue)
+        val imsProject = imsProjectRepository.findById(input.imsProject)
+        checkManageIssuesPermission(issue, authorizationContext)
+        checkPermission(imsProject, Permission(NodePermission.READ, authorizationContext), "use the IMSProject")
+        if (imsProject.trackable().value !in issue.trackables()) {
+            throw IllegalArgumentException("The IMSProject does not sync a Trackable the Issue is on")
+        }
+        if (imsProject !in issue.publishedTo()) {
+            issue.publishedTo() += imsProject
+            updateAuditedNode(issue, getUser(authorizationContext), OffsetDateTime.now())
+            return repository.save(issue).awaitSingle()
+        }
+        return issue
+    }
+
+    /**
+     * Revokes a [publishIssueToIMSProject]
+     * Checks the authorization status (MANAGE_ISSUES on the [Issue]).
+     *
+     * @param authorizationContext used to check for the required permission
+     * @param input defines the [Issue] and the IMSProject
+     * @return the updated [Issue]
+     */
+    suspend fun unpublishIssueFromIMSProject(
+        authorizationContext: GropiusAuthorizationContext, input: PublishIssueToIMSProjectInput
+    ): Issue {
+        input.validate()
+        val issue = repository.findById(input.issue)
+        val imsProject = imsProjectRepository.findById(input.imsProject)
+        checkManageIssuesPermission(issue, authorizationContext)
+        if (imsProject in issue.publishedTo()) {
+            issue.publishedTo() -= imsProject
+            updateAuditedNode(issue, getUser(authorizationContext), OffsetDateTime.now())
+            return repository.save(issue).awaitSingle()
+        }
+        return issue
     }
 
     /**

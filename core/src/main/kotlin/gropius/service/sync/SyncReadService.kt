@@ -1,0 +1,226 @@
+package gropius.service.sync
+
+import gropius.authorization.GropiusAuthorizationContext
+import gropius.model.architecture.IMSProject
+import gropius.model.issue.Issue
+import gropius.model.sync.*
+import gropius.model.user.permission.NodePermission
+import gropius.model.user.permission.TrackablePermission
+import gropius.repository.architecture.IMSProjectRepository
+import gropius.service.common.NodeService
+import io.github.graphglue.authorization.Permission
+import kotlinx.coroutines.reactor.awaitSingle
+import org.springframework.data.neo4j.core.ReactiveNeo4jClient
+import org.springframework.stereotype.Service
+import tools.jackson.databind.ObjectMapper
+import java.time.OffsetDateTime
+import java.time.ZonedDateTime
+
+/**
+ * Read access (for api-public) to the sync data written by api-sync: SyncLinks, SyncNotifications and the sync state of
+ * IMSProjects. These are plain Neo4j nodes (not GraphGlue nodes), so permissions are checked here: link and notification
+ * data of an IMSProject is only returned if the user has READ on that IMSProject.
+ *
+ * @param repository used to load IMSProjects
+ * @param neo4jClient used to read the sync nodes
+ * @param objectMapper used to parse the status state value
+ */
+@Service
+class SyncReadService(
+    repository: IMSProjectRepository,
+    private val neo4jClient: ReactiveNeo4jClient,
+    private val objectMapper: ObjectMapper
+) : NodeService<IMSProject, IMSProjectRepository>(repository) {
+
+    /**
+     * Links of an Issue and its IssueComments, only of IMSProjects the user can read
+     *
+     * @param issue the Issue
+     * @param authorizationContext the user, null = no permission check
+     * @return the links, issue links first
+     */
+    suspend fun issueLinks(issue: Issue, authorizationContext: GropiusAuthorizationContext?): List<IssueSyncLink> {
+        val records = query(
+            """
+            MATCH (l:${SyncGraph.LINK}) WHERE l.nodeId = ${'$'}id OR l.issueNodeId = ${'$'}id
+            RETURN l {.*} AS l ORDER BY l.kind DESC, l.projectId, l.createdAt
+            """.trimIndent(), mapOf("id" to issue.rawId)
+        ).map { map(it["l"]) }
+        val projects = readableProjects(records.mapNotNull { it["projectId"] as String? }.toSet(), authorizationContext)
+        return records.mapNotNull { l ->
+            val project = projects[l["projectId"]] ?: return@mapNotNull null
+            IssueSyncLink(
+                id = l["id"] as String,
+                kind = enumValueOf(l["kind"] as String),
+                nodeId = l["nodeId"] as String,
+                imsProject = project,
+                nativeId = l["nativeId"] as String?,
+                nativeNumber = l["nativeNumber"] as String?,
+                nativeUrl = l["nativeUrl"] as String?,
+                origin = l["origin"] as String,
+                state = enumValueOf((l["state"] as String?) ?: SyncLinkState.ACTIVE.name),
+                trust = enumValueOf((l["trust"] as String?) ?: SyncLinkTrust.TRUSTED.name),
+                owned = l["owned"] as Boolean? ?: false,
+                decision = enumValueOf(l["decision"] as String),
+                hops = (l["hops"] as Number?)?.toInt() ?: 0,
+                lastSyncedAt = toOffsetDateTime(l["lastSyncedAt"])
+            )
+        }
+    }
+
+    /**
+     * Notifications about an Issue (only of IMSProjects the user can read) or about an IMSProject, latest first
+     *
+     * @param issueId the Issue, or null
+     * @param imsProjectId the IMSProject, or null
+     * @param includeAcknowledged if true, acknowledged notifications are included
+     * @param limit maximum number of notifications
+     * @param authorizationContext the user, null = no permission check
+     * @return the notifications
+     */
+    suspend fun notifications(
+        issueId: String?,
+        imsProjectId: String?,
+        includeAcknowledged: Boolean,
+        limit: Int,
+        authorizationContext: GropiusAuthorizationContext?
+    ): List<SyncNotification> {
+        val records = query(
+            """
+            MATCH (n:${SyncGraph.NOTIFICATION})
+            WHERE (${'$'}issueId IS NULL OR n.issueId = ${'$'}issueId)
+                AND (${'$'}projectId IS NULL OR n.projectId = ${'$'}projectId)
+                AND (${'$'}all OR n.acknowledgedAt IS NULL)
+            RETURN n {.*} AS n ORDER BY n.createdAt DESC LIMIT ${'$'}limit
+            """.trimIndent(),
+            mapOf(
+                "issueId" to issueId, "projectId" to imsProjectId, "all" to includeAcknowledged,
+                "limit" to limit.coerceIn(1, 1000).toLong()
+            )
+        ).map { map(it["n"]) }
+        val readable = readableProjects(records.mapNotNull { it["projectId"] as String? }.toSet(), authorizationContext)
+        return records.filter { it["projectId"] in readable }.map { toNotification(it) }
+    }
+
+    /**
+     * Sync status of an IMSProject: state `status` written by the sync service + link / notification counts
+     *
+     * @param imsProjectId the IMSProject (the caller must have checked READ)
+     * @return the status
+     */
+    suspend fun status(imsProjectId: String): IMSProjectSyncStatus {
+        val record = query(
+            """
+            OPTIONAL MATCH (s:${SyncGraph.STATE} {key: ${'$'}stateKey})
+            CALL {
+                MATCH (l:${SyncGraph.LINK} {projectId: ${'$'}id})
+                RETURN collect(l.kind + '|' + coalesce(l.state, 'ACTIVE')) AS links
+            }
+            CALL {
+                MATCH (n:${SyncGraph.NOTIFICATION} {projectId: ${'$'}id})
+                RETURN sum(CASE WHEN n.acknowledgedAt IS NULL THEN 1 ELSE 0 END) AS open, max(n.createdAt) AS last
+            }
+            RETURN s.value AS status, links, open, last
+            """.trimIndent(), mapOf("id" to imsProjectId, "stateKey" to "$imsProjectId|$STATUS_KEY")
+        ).single()
+        val status = (record["status"] as String?)?.let { runCatching { objectMapper.readTree(it) }.getOrNull() }
+        fun text(name: String) = status?.get(name)?.takeIf { it.isString }?.asString()
+        val links = (record["links"] as List<*>).map { it as String }
+        val issueCounts = links.filter { it.startsWith("ISSUE|") }.groupingBy { it.substringAfter('|') }.eachCount()
+        return IMSProjectSyncStatus(
+            lastCycleAt = text("lastCycleAt")?.let { runCatching { OffsetDateTime.parse(it) }.getOrNull() },
+            lastError = text("lastError"),
+            lastErrorAt = text("lastErrorAt")?.let { runCatching { OffsetDateTime.parse(it) }.getOrNull() },
+            issueLinks = issueCounts.mapNotNull { (state, count) ->
+                runCatching { SyncLinkStateCount(enumValueOf(state), count) }.getOrNull()
+            }.sortedBy { it.state },
+            commentLinks = links.count { it.startsWith("COMMENT|") },
+            openNotifications = (record["open"] as Number?)?.toInt() ?: 0,
+            lastNotificationAt = toOffsetDateTime(record["last"])
+        )
+    }
+
+    /**
+     * Acknowledges (dismisses) a notification. Requires MANAGE_IMS on the IMSProject of the notification.
+     *
+     * @param authorizationContext the user
+     * @param id the notification
+     * @return the acknowledged notification
+     */
+    suspend fun acknowledgeNotification(
+        authorizationContext: GropiusAuthorizationContext, id: String
+    ): SyncNotification {
+        val projectId = query(
+            "MATCH (n:${SyncGraph.NOTIFICATION} {id: ${'$'}id}) RETURN n.projectId AS projectId", mapOf("id" to id)
+        ).firstOrNull()?.get("projectId") as String? ?: throw IllegalArgumentException("Notification $id not found")
+        val project = repository.findById(projectId).awaitSingle()
+        checkPermission(
+            project, Permission(TrackablePermission.MANAGE_IMS, authorizationContext),
+            "acknowledge sync notifications of the IMSProject"
+        )
+        val record = query(
+            """
+            MATCH (n:${SyncGraph.NOTIFICATION} {id: ${'$'}id})
+            SET n.acknowledgedAt = coalesce(n.acknowledgedAt, datetime()),
+                n.acknowledgedById = coalesce(n.acknowledgedById, ${'$'}userId)
+            RETURN n {.*} AS n
+            """.trimIndent(), mapOf("id" to id, "userId" to authorizationContext.userId)
+        ).single()
+        return toNotification(map(record["n"]))
+    }
+
+    /**
+     * Loads the IMSProjects with the given ids which the user can read
+     */
+    private suspend fun readableProjects(
+        ids: Set<String>, authorizationContext: GropiusAuthorizationContext?
+    ): Map<String, IMSProject> {
+        if (ids.isEmpty()) {
+            return emptyMap()
+        }
+        val projects = repository.findAllById(ids).collectList().awaitSingle()
+        return projects.filter {
+            authorizationContext == null || evaluatePermission(it, Permission(NodePermission.READ, authorizationContext))
+        }.associateBy { it.rawId!! }
+    }
+
+    private fun toNotification(n: Map<String, Any?>) = SyncNotification(
+        id = n["id"] as String,
+        severity = runCatching { enumValueOf<SyncNotificationSeverity>(n["severity"] as String) }
+            .getOrDefault(SyncNotificationSeverity.INFO),
+        code = n["code"] as String? ?: "",
+        message = n["message"] as String? ?: "",
+        createdAt = toOffsetDateTime(n["createdAt"]) ?: OffsetDateTime.now(),
+        imsProjectId = n["projectId"] as String,
+        issueId = n["issueId"] as String?,
+        acknowledgedAt = toOffsetDateTime(n["acknowledgedAt"]),
+        acknowledgedById = n["acknowledgedById"] as String?
+    )
+
+    private suspend fun query(cypher: String, params: Map<String, Any?>): List<Map<String, Any?>> {
+        var spec: ReactiveNeo4jClient.RunnableSpec = neo4jClient.query(cypher)
+        for ((name, value) in params) {
+            spec = spec.bind(value).to(name)
+        }
+        return spec.fetch().all().collectList().awaitSingle()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun map(value: Any?): Map<String, Any?> = value as Map<String, Any?>
+
+    private fun toOffsetDateTime(value: Any?): OffsetDateTime? = when (value) {
+        null -> null
+        is OffsetDateTime -> value
+        is ZonedDateTime -> value.toOffsetDateTime()
+        is String -> runCatching { OffsetDateTime.parse(value) }.getOrNull()
+        else -> null
+    }
+
+    companion object {
+        /**
+         * State key (per IMSProject, see api-sync `syncSetState`) under which sync services report their status as JSON:
+         * `{"lastCycleAt": ISO-8601, "lastError": string|null, "lastErrorAt": ISO-8601|null}`
+         */
+        const val STATUS_KEY = "status"
+    }
+}

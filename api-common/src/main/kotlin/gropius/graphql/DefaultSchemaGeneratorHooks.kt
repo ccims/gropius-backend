@@ -3,6 +3,7 @@ package gropius.graphql
 import com.expediagroup.graphql.generator.extensions.deepName
 import com.expediagroup.graphql.generator.extensions.unwrapType
 import com.expediagroup.graphql.generator.hooks.SchemaGeneratorHooks
+import graphql.scalars.ExtendedScalars
 import graphql.scalars.datetime.DateTimeScalar
 import graphql.schema.*
 import java.net.URI
@@ -20,6 +21,7 @@ import kotlin.reflect.full.hasAnnotation
  * - [OffsetDateTime] -> DateTime
  * - [URI] -> Url
  * - Duration -> Duration
+ * - [Long] -> Long
  *
  * Handles the automatic generation of payload types for mutations annotated with [AutoPayloadType]
  */
@@ -39,6 +41,7 @@ object DefaultSchemaGeneratorHooks : SchemaGeneratorHooks {
                 OffsetDateTime::class -> DateTimeScalar.INSTANCE
                 URI::class -> URLScalar
                 Duration::class -> DurationScalar
+                Long::class -> ExtendedScalars.GraphQLLong
                 else -> null
             }
         }

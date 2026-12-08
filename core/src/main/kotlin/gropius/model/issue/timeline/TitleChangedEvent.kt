@@ -16,7 +16,7 @@ class TitleChangedEvent(
     lastModifiedAt: OffsetDateTime,
     @property:GraphQLDescription("The old title.")
     @FilterProperty
-    val oldTitle: String,
+    var oldTitle: String,
     @property:GraphQLDescription("The new title.")
     @FilterProperty
     val newTitle: String
