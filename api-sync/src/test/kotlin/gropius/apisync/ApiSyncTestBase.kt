@@ -10,6 +10,8 @@ import gropius.model.template.IssueState
 import gropius.model.template.IssueTemplate
 import gropius.model.template.IssueType
 import gropius.model.user.GropiusUser
+import gropius.model.user.permission.IMSPermission
+import gropius.model.user.permission.ProjectPermission
 import gropius.repository.common.NodeRepository
 import gropius.repository.template.IMSTemplateRepository
 import kotlinx.coroutines.reactor.awaitSingle
@@ -131,8 +133,9 @@ abstract class ApiSyncTestBase {
     /**
      * Registers templates for [imsType] (via api-sync) and creates an IMS + IMSProject + project + issue template
      */
-    fun createFixture(imsType: String = "testims", token: String = TOKEN): Fixture = runBlocking {
-        val templateId = ensureTemplates(imsType, token = token).path("imsTemplateId").asString()
+    fun createFixture(imsType: String = "testims", token: String = TOKEN, allowedProjects: Boolean = true): Fixture = runBlocking {
+        val templateId = ensureTemplates(imsType, token = token, allowedProjects = allowedProjects)
+            .path("imsTemplateId").asString()
         val suffix = UUID.randomUUID().toString().take(8)
         val admin = nodeRepository.save(GropiusUser("Admin $suffix", null, null, "admin-$suffix", true))
             .awaitSingle() as GropiusUser
@@ -178,7 +181,7 @@ abstract class ApiSyncTestBase {
      */
     fun ensureTemplates(
         imsType: String, extraUserFields: Map<String, String> = emptyMap(), token: String = TOKEN,
-        name: String = "Template $imsType"
+        name: String = "Template $imsType", allowedProjects: Boolean = true
     ): JsonNode {
         val common = mapOf(
             "default-type" to """{"nullable":true,"type":"string","metadata":{"gropius-node":"IssueType"}}""",
@@ -193,10 +196,13 @@ abstract class ApiSyncTestBase {
                 "$imsType-url" to """{"type":"string"}""",
                 "$imsType-api-url" to """{"nullable":true,"type":"string"}""",
                 "sync-user" to """{"nullable":true,"type":"string","metadata":{"gropius-node":"IMSUser"}}"""
-            ) + common,
+            ) + (if (allowedProjects) mapOf(
+                "allowed-projects" to """{"nullable":true,"elements":{"type":"string"}}"""
+            ) else emptyMap()) + common,
             "imsProjectFields" to mapOf(
                 "project" to """{"type":"string"}""",
-                "sync-policy" to """{"nullable":true,"optionalProperties":{"exportPolicy":{"enum":["ALL","ORIGINALS_ONLY","LOCAL_ONLY"]}}}"""
+                "sync-policy" to """{"nullable":true,"optionalProperties":{"exportPolicy":{"enum":["ALL","ORIGINALS_ONLY","LOCAL_ONLY"]},""" +
+                        """"untrustedComments":{"enum":["HOLD","IMPORT"]}},"additionalProperties":true}"""
             ) + common,
             "imsIssueFields" to mapOf(
                 "url" to """{"nullable":true,"type":"string"}""",
@@ -237,6 +243,36 @@ abstract class ApiSyncTestBase {
                 "fields" to mapOf("username" to username, "is_bot" to isBot, "${fixture.imsType}_id" to nativeId)
             ), token
         ).path("syncEnsureImsUser").asString()
+    }
+
+    /**
+     * Creates a non-admin GropiusUser, returns its authorization context (with permission checks)
+     */
+    fun createUser(name: String = "user"): GropiusAuthorizationContext = runBlocking {
+        val suffix = UUID.randomUUID().toString().take(8)
+        val user = nodeRepository.save(GropiusUser("$name $suffix", null, null, "$name-$suffix", false))
+            .awaitSingle() as GropiusUser
+        GropiusAuthorizationContext(user.rawId!!, true)
+    }
+
+    /**
+     * Grants [user] a ProjectPermission with [entries] (e.g. READ, MANAGE_IMS) on the Project [projectId]
+     */
+    fun grantProject(projectId: String, user: GropiusAuthorizationContext, vararg entries: String): Unit = runBlocking {
+        val permission = ProjectPermission("perm", "", entries.toMutableList(), false)
+        permission.nodesWithPermission() += nodeRepository.findById(projectId).awaitSingle() as Project
+        permission.users() += nodeRepository.findById(user.userId).awaitSingle() as GropiusUser
+        nodeRepository.save(permission).awaitSingle()
+    }
+
+    /**
+     * Grants [user] an IMSPermission with [entries] (e.g. SYNC_TRACKABLES, ADMIN) on the IMS [imsId]
+     */
+    fun grantIms(imsId: String, user: GropiusAuthorizationContext, vararg entries: String): Unit = runBlocking {
+        val permission = IMSPermission("perm", "", entries.toMutableList(), false)
+        permission.nodesWithPermission() += nodeRepository.findById(imsId).awaitSingle() as IMS
+        permission.users() += nodeRepository.findById(user.userId).awaitSingle() as GropiusUser
+        nodeRepository.save(permission).awaitSingle()
     }
 
     companion object {

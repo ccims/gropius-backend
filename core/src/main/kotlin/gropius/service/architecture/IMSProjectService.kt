@@ -19,6 +19,7 @@ import gropius.repository.common.NodeRepository
 import gropius.repository.findById
 import gropius.service.common.NamedNodeService
 import gropius.service.sync.SyncFieldGuardService
+import gropius.service.sync.SyncFieldGuardService.Companion.PROJECT_FIELD
 import gropius.service.sync.SyncFieldGuardService.Companion.SYNC_POLICY_FIELD
 import gropius.dto.input.orElse
 import gropius.service.template.TemplatedNodeService
@@ -37,7 +38,7 @@ import org.springframework.stereotype.Service
  * @param imsIssueRepository used to delete [IMSIssue]s when project is deleted
  * @param templatedNodeService service used to update templatedFields
  * @param nodeRepository used to delete [Node]s
- * @param syncFieldGuardService checks IMSUser references and sync policy widening
+ * @param syncFieldGuardService checks IMSUser references, sync policy widening and the project allowlist
  */
 @Service
 class IMSProjectService(
@@ -76,6 +77,7 @@ class IMSProjectService(
         val templatedFields = templatedNodeService.validateInitialTemplatedFields(template, input)
         syncFieldGuardService.validateImsUserReferences(template, templatedFields, templatedFields.keys, ims)
         checkSyncPolicyWidening(ims, null, templatedFields[SYNC_POLICY_FIELD], authorizationContext)
+        checkProjectAllowed(ims, templatedFields[PROJECT_FIELD], authorizationContext)
         val imsProject = IMSProject(input.name, input.description, templatedFields)
         imsProject.template().value = template
         imsProject.ims().value = ims
@@ -117,6 +119,9 @@ class IMSProjectService(
         if (SYNC_POLICY_FIELD in changed) {
             checkSyncPolicyWidening(ims, oldPolicy, imsProject.templatedFields[SYNC_POLICY_FIELD], authorizationContext)
         }
+        if (PROJECT_FIELD in changed) {
+            checkProjectAllowed(ims, imsProject.templatedFields[PROJECT_FIELD], authorizationContext)
+        }
         return repository.save(imsProject).awaitSingle()
     }
 
@@ -136,6 +141,26 @@ class IMSProjectService(
             checkPermission(
                 ims, Permission(NodePermission.ADMIN, authorizationContext),
                 "widen the sync policy of the IMSProject (requires ADMIN on the IMS)"
+            )
+        }
+    }
+
+    /**
+     * An IMSProject whose `project` is not in the `allowed-projects` allowlist of the IMS (see
+     * [SyncFieldGuardService.isProjectAllowed]) requires ADMIN on the IMS: otherwise any user with SYNC_TRACKABLES
+     * could point the sync account of the IMS at any project it can access (confused deputy).
+     *
+     * @param ims the IMS of the IMSProject
+     * @param project the (new) value of the `project` field
+     * @param authorizationContext used to check for the required permission
+     */
+    private suspend fun checkProjectAllowed(
+        ims: IMS, project: String?, authorizationContext: GropiusAuthorizationContext
+    ) {
+        if (!syncFieldGuardService.isProjectAllowed(ims, project)) {
+            checkPermission(
+                ims, Permission(NodePermission.ADMIN, authorizationContext),
+                "sync a project outside the allowed-projects of the IMS (requires ADMIN on the IMS)"
             )
         }
     }
