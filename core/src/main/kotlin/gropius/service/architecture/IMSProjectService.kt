@@ -18,6 +18,9 @@ import gropius.repository.architecture.TrackableRepository
 import gropius.repository.common.NodeRepository
 import gropius.repository.findById
 import gropius.service.common.NamedNodeService
+import gropius.service.sync.SyncFieldGuardService
+import gropius.service.sync.SyncFieldGuardService.Companion.SYNC_POLICY_FIELD
+import gropius.dto.input.orElse
 import gropius.service.template.TemplatedNodeService
 import io.github.graphglue.authorization.Permission
 import io.github.graphglue.model.Node
@@ -34,6 +37,7 @@ import org.springframework.stereotype.Service
  * @param imsIssueRepository used to delete [IMSIssue]s when project is deleted
  * @param templatedNodeService service used to update templatedFields
  * @param nodeRepository used to delete [Node]s
+ * @param syncFieldGuardService checks IMSUser references and sync policy widening
  */
 @Service
 class IMSProjectService(
@@ -42,7 +46,8 @@ class IMSProjectService(
     private val trackableRepository: TrackableRepository,
     private val imsIssueRepository: IMSIssueRepository,
     private val templatedNodeService: TemplatedNodeService,
-    private val nodeRepository: NodeRepository
+    private val nodeRepository: NodeRepository,
+    private val syncFieldGuardService: SyncFieldGuardService
 ) : NamedNodeService<IMSProject, IMSProjectRepository>(repository) {
 
     /**
@@ -69,6 +74,8 @@ class IMSProjectService(
         )
         val template = ims.template().value.imsProjectTemplate().value
         val templatedFields = templatedNodeService.validateInitialTemplatedFields(template, input)
+        syncFieldGuardService.validateImsUserReferences(template, templatedFields, templatedFields.keys, ims)
+        checkSyncPolicyWidening(ims, null, templatedFields[SYNC_POLICY_FIELD], authorizationContext)
         val imsProject = IMSProject(input.name, input.description, templatedFields)
         imsProject.template().value = template
         imsProject.ims().value = ims
@@ -99,9 +106,38 @@ class IMSProjectService(
             Permission(TrackablePermission.MANAGE_IMS, authorizationContext),
             "update the IMSProject due to missing Permission on the Trackable"
         )
+        val oldPolicy = imsProject.templatedFields[SYNC_POLICY_FIELD]
         updateNamedNode(imsProject, input)
         templatedNodeService.updateTemplatedFields(imsProject, input)
+        val changed = input.templatedFields.orElse(emptyList()).map { it.name }
+        val ims = imsProject.ims().value
+        syncFieldGuardService.validateImsUserReferences(
+            imsProject.template().value, imsProject.templatedFields, changed, ims
+        )
+        if (SYNC_POLICY_FIELD in changed) {
+            checkSyncPolicyWidening(ims, oldPolicy, imsProject.templatedFields[SYNC_POLICY_FIELD], authorizationContext)
+        }
         return repository.save(imsProject).awaitSingle()
+    }
+
+    /**
+     * Widening the sync policy of an IMSProject (see [SyncFieldGuardService.isPolicyWidening]) requires ADMIN on the
+     * IMS; keeping or tightening it only needs the permissions of the create / update mutation.
+     *
+     * @param ims the IMS of the IMSProject
+     * @param old the old value of the `sync-policy` field, null for a new IMSProject (= defaults)
+     * @param new the new value
+     * @param authorizationContext used to check for the required permission
+     */
+    private suspend fun checkSyncPolicyWidening(
+        ims: IMS, old: String?, new: String?, authorizationContext: GropiusAuthorizationContext
+    ) {
+        if (syncFieldGuardService.isPolicyWidening(old, new)) {
+            checkPermission(
+                ims, Permission(NodePermission.ADMIN, authorizationContext),
+                "widen the sync policy of the IMSProject (requires ADMIN on the IMS)"
+            )
+        }
     }
 
     /**

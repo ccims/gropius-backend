@@ -87,7 +87,7 @@ class SyncIssueService(
         val author = users.imsUserOf(input.authorImsUserId, ctx.ims)
         val (template, type) = issueDefaults(ctx)
         val state = stateFor(template, input.open ?: true, null)
-        val at = input.createdAt
+        val at = clampFuture(input.createdAt)
         val prov = Prov(projectId, input.nativeId, input.hops ?: 0)
         val updateContext = NodeBatchUpdateContext()
         val fields = try {
@@ -138,7 +138,7 @@ class SyncIssueService(
                 fingerprint = input.fingerprint,
                 base = json(input.base),
                 nativeAuthorIsBot = input.nativeAuthorIsBot ?: false,
-                nativeCreatedAt = input.createdAt,
+                nativeCreatedAt = at,
                 lastSyncedAt = OffsetDateTime.now(),
                 meta = json(input.meta)
             )
@@ -198,9 +198,9 @@ class SyncIssueService(
 
         // applied in timestamp order (input order on ties); timestamps are stored unchanged, so ties between items
         // are resolved by the fold order (IMPORTED before LOCAL, then id)
-        val ordered = changes.withIndex().sortedWith(compareBy({ it.value.at.toInstant() }, { it.index }))
+        val ordered = changes.withIndex().sortedWith(compareBy({ clampFuture(it.value.at).toInstant() }, { it.index }))
         for ((index, change) in ordered) {
-            val at = change.at
+            val at = clampFuture(change.at)
             val actor: User = change.actorImsUserId?.let { users.imsUserOf(it, ctx.ims) }
                 ?: ghost ?: users.ghostUser(ctx.ims).also { ghost = it }
             val prov = Prov(ctx.projectId, change.nativeId, change.hops ?: 0)
@@ -348,7 +348,7 @@ class SyncIssueService(
                     fingerprint = link.fingerprint,
                     base = json(link.base),
                     nativeAuthorIsBot = link.nativeAuthorIsBot ?: false,
-                    nativeCreatedAt = link.nativeCreatedAt ?: change.at,
+                    nativeCreatedAt = clampFuture(link.nativeCreatedAt ?: change.at),
                     lastSyncedAt = OffsetDateTime.now(),
                     meta = null
                 )
@@ -646,6 +646,8 @@ class SyncIssueService(
                     access.checkIssueInScope(issueRepository.findById(issueId).awaitSingle(), ctx)
                 }
             }
+        } else {
+            checkTombstoneTarget(input, ctx)
         }
         return store.upsertLink(
             LinkData(
@@ -667,11 +669,41 @@ class SyncIssueService(
                 fingerprint = input.fingerprint,
                 base = json(input.base),
                 nativeAuthorIsBot = input.nativeAuthorIsBot ?: false,
-                nativeCreatedAt = input.nativeCreatedAt,
-                lastSyncedAt = input.lastSyncedAt,
+                nativeCreatedAt = input.nativeCreatedAt?.let { clampFuture(it) },
+                lastSyncedAt = input.lastSyncedAt?.let { clampFuture(it) },
                 meta = json(input.meta)
             )
         )
+    }
+
+    /**
+     * Scope check of a TOMBSTONE upsert: the node may be deleted already, so it is only checked if the IMSProject does
+     * not link it yet and it (or the issue of the comment, or [SyncLinkInput.issueNodeId]) still exists: then it must be
+     * on the Trackable of the IMSProject or linked to it (like any other upsert). Prevents adding foreign issues to the
+     * change feed of the IMSProject via a tombstone link.
+     */
+    private suspend fun checkTombstoneTarget(input: SyncLinkInput, ctx: ProjectContext) {
+        val linked = store.query(
+            """
+            MATCH (l:${SyncGraph.LINK} {nodeId: ${'$'}nodeId}) WHERE l.projectId = ${'$'}projectId
+            RETURN count(l) AS c
+            """.trimIndent(), mapOf("nodeId" to input.nodeId, "projectId" to input.projectId)
+        ).single()["c"] as Long > 0
+        if (linked) {
+            return
+        }
+        val issueIds = mutableSetOf<String>()
+        input.issueNodeId?.let { issueIds += it }
+        when (input.kind) {
+            SyncLinkKind.ISSUE -> issueIds += input.nodeId
+            SyncLinkKind.COMMENT -> store.query(
+                "MATCH (i:Issue)-[:TIMELINE]->(:IssueComment {id: ${'$'}id}) RETURN i.id AS id",
+                mapOf("id" to input.nodeId)
+            ).firstOrNull()?.let { issueIds += it["id"] as String }
+        }
+        for (issueId in issueIds) {
+            issueRepository.findById(issueId).awaitSingleOrNull()?.let { access.checkIssueInScope(it, ctx) }
+        }
     }
 
     /**
@@ -763,6 +795,15 @@ class SyncIssueService(
     }
 
     /**
+     * Clamps a timestamp from a sync service to now if it is more than [MAX_FUTURE] in the future: a future-dated
+     * event would otherwise win every later fold / last-writer-wins comparison.
+     */
+    private fun clampFuture(at: OffsetDateTime): OffsetDateTime {
+        val now = OffsetDateTime.now(at.offset)
+        return if (at.isAfter(now.plus(MAX_FUTURE))) now else at
+    }
+
+    /**
      * Requires a change field
      */
     private fun <T> require(value: T?, name: String): T {
@@ -776,5 +817,10 @@ class SyncIssueService(
         null -> null
         is JsonNode -> value
         else -> objectMapper.valueToTree(value)
+    }
+
+    companion object {
+        /** Allowed clock skew of timestamps written by sync services, see [clampFuture] */
+        val MAX_FUTURE: java.time.Duration = java.time.Duration.ofMinutes(5)
     }
 }

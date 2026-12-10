@@ -47,7 +47,7 @@ class SyncNotification(
     val severity: SyncNotificationSeverity,
     @GraphQLDescription("Machine readable code, e.g. BREAKER_TRIPPED, HOP_LIMIT, UNTRUSTED_MARKER, AUTH_FAILED")
     val code: String,
-    @GraphQLDescription("Human readable message")
+    @GraphQLDescription("Human readable message; empty unless the user has MANAGE_IMS on the Trackable of the IMSProject")
     val message: String,
     @GraphQLDescription("When the notification was created")
     val createdAt: OffsetDateTime,
@@ -70,7 +70,8 @@ class IMSProjectSyncStatus(
     val lastCycleAt: OffsetDateTime?,
     @GraphQLDescription(
         """Last error reported by the sync service, null if no cycle failed so far (or unknown).
-        Kept after later successful cycles: use `failing` to tell a current failure from a past one."""
+        Kept after later successful cycles: use `failing` to tell a current failure from a past one.
+        Null unless the user has MANAGE_IMS on the Trackable of the IMSProject (may contain raw IMS responses)."""
     )
     val lastError: String?,
     @GraphQLDescription("When the last error occurred")

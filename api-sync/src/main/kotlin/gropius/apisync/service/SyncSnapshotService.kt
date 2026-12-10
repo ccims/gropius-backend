@@ -38,9 +38,10 @@ class SyncSnapshotService(private val store: SyncStore, private val access: Sync
      * Issues of the project changed after [afterSequence], ascending. A page never splits issues with the same sequence
      * (changed in the same transaction), so it may contain more than [limit] items.
      */
-    suspend fun changes(projectId: String, afterSequence: Long, limit: Int): SyncChangesPage {
+    suspend fun changes(projectId: String, afterSequence: Long, requestedLimit: Int): SyncChangesPage {
         access.project(projectId)
-        require(limit > 0) { "limit must be positive" }
+        require(requestedLimit > 0) { "limit must be positive" }
+        val limit = requestedLimit.coerceAtMost(MAX_CHANGES_LIMIT)
         val rows = feed(projectId, afterSequence, null, limit + 1)
         var items = rows.take(limit)
         val hasMore = rows.size > limit
@@ -275,6 +276,9 @@ class SyncSnapshotService(private val store: SyncStore, private val access: Sync
         SyncStore.toOffsetDateTime(value) ?: throw IllegalStateException("Missing date")
 
     companion object {
+        /** Maximum page size of [changes]; larger requested limits are capped */
+        const val MAX_CHANGES_LIMIT = 1000
+
         /** Cypher expression: change sequence of issue `i` */
         const val SEQUENCE =
             "reduce(m = coalesce(i.syncSequence, 0), s IN [(i)-[:TIMELINE]->(x) | x.syncSequence] | CASE WHEN s > m THEN s ELSE m END)"

@@ -9,6 +9,7 @@ import gropius.dto.input.orElse
 import gropius.dto.input.toMapping
 import gropius.model.architecture.AffectedByIssue
 import gropius.model.architecture.Trackable
+import gropius.model.architecture.IMSProject
 import gropius.model.issue.Artefact
 import gropius.model.issue.Issue
 import gropius.model.issue.Label
@@ -2087,8 +2088,8 @@ class IssueService(
     /**
      * Publishes an [Issue] to an IMSProject: records that a user explicitly wants the sync to export the [Issue] to
      * the IMSProject (also allowed for IMSProjects with export policy LOCAL_ONLY).
-     * Checks the authorization status (MANAGE_ISSUES on the [Issue], READ on the IMSProject), and that the
-     * IMSProject syncs a Trackable the [Issue] is on.
+     * Checks the authorization status (MANAGE_ISSUES on the [Issue], READ on the IMSProject, and MANAGE_ISSUES or
+     * MANAGE_IMS on the Trackable of the IMSProject), and that the IMSProject syncs a Trackable the [Issue] is on.
      *
      * @param authorizationContext used to check for the required permission
      * @param input defines the [Issue] and the IMSProject
@@ -2102,6 +2103,7 @@ class IssueService(
         val imsProject = imsProjectRepository.findById(input.imsProject)
         checkManageIssuesPermission(issue, authorizationContext)
         checkPermission(imsProject, Permission(NodePermission.READ, authorizationContext), "use the IMSProject")
+        checkPublishPermission(imsProject, authorizationContext)
         if (imsProject.trackable().value !in issue.trackables()) {
             throw IllegalArgumentException("The IMSProject does not sync a Trackable the Issue is on")
         }
@@ -2115,7 +2117,8 @@ class IssueService(
 
     /**
      * Revokes a [publishIssueToIMSProject]
-     * Checks the authorization status (MANAGE_ISSUES on the [Issue]).
+     * Checks the authorization status (MANAGE_ISSUES on the [Issue], MANAGE_ISSUES or MANAGE_IMS on the Trackable of
+     * the IMSProject).
      *
      * @param authorizationContext used to check for the required permission
      * @param input defines the [Issue] and the IMSProject
@@ -2128,12 +2131,36 @@ class IssueService(
         val issue = repository.findById(input.issue)
         val imsProject = imsProjectRepository.findById(input.imsProject)
         checkManageIssuesPermission(issue, authorizationContext)
+        checkPublishPermission(imsProject, authorizationContext)
         if (imsProject in issue.publishedTo()) {
             issue.publishedTo() -= imsProject
             updateAuditedNode(issue, getUser(authorizationContext), OffsetDateTime.now())
             return repository.save(issue).awaitSingle()
         }
         return issue
+    }
+
+    /**
+     * Checks that the user may (un)publish issues to [imsProject]: [TrackablePermission.MANAGE_ISSUES] or
+     * [TrackablePermission.MANAGE_IMS] on the Trackable of the IMSProject (publishing overrides the export policy,
+     * e.g. LOCAL_ONLY, of the IMSProject, so READ is not enough)
+     *
+     * @param imsProject the IMSProject
+     * @param authorizationContext used to check for the required permission
+     * @throws IllegalArgumentException if the permission is missing
+     */
+    private suspend fun checkPublishPermission(
+        imsProject: IMSProject, authorizationContext: GropiusAuthorizationContext
+    ) {
+        val trackable = imsProject.trackable().value
+        if (!evaluatePermission(trackable, Permission(TrackablePermission.MANAGE_ISSUES, authorizationContext)) &&
+            !evaluatePermission(trackable, Permission(TrackablePermission.MANAGE_IMS, authorizationContext))
+        ) {
+            throw IllegalArgumentException(
+                "User does not have permission to publish issues to the IMSProject " +
+                        "(requires MANAGE_ISSUES or MANAGE_IMS on its Trackable)"
+            )
+        }
     }
 
     /**

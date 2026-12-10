@@ -16,8 +16,9 @@ import tools.jackson.databind.ObjectMapper
  * Registration of IMSTemplates for sync IMS types (replaces the template handling of the old sync).
  *
  * Rules of [ensureTemplates]:
- * - a non-deprecated template registered for the type (or named like the spec) with identical field specs
- *   (IMS + 3 sub-templates, compared as parsed JSON) is reused;
+ * - a non-deprecated template registered for the type with identical field specs (IMS + 3 sub-templates, compared
+ *   as parsed JSON) is reused; templates not registered for the type are never adopted (not even by name), so a
+ *   caller cannot take over (and modify) templates used by other IMSs;
  * - else, if one is *compatible* (all its fields exist in the spec with the same schema, and all additional spec
  *   fields are nullable), it is updated in place: the new fields are added and set to `null` on all existing nodes;
  * - else a new template version (`<name> (v<n>)`) is created; older versions stay registered so existing IMSs keep
@@ -63,9 +64,7 @@ class SyncTemplateService(
         wanted.parts.forEach { part -> part.forEach { (name, schema) -> validateSchema(name, schema) } }
 
         val registeredIds = store.registeredTemplates(spec.imsType)
-        val candidates = (registeredIds.map { imsTemplateRepository.findById(it).awaitSingle() } +
-                imsTemplateRepository.findAll().collectList().awaitSingle()
-                    .filter { it.name == spec.name || it.name.startsWith("${spec.name} (v") })
+        val candidates = registeredIds.map { imsTemplateRepository.findById(it).awaitSingle() }
             .distinctBy { it.rawId }.filter { !it.isDeprecated && !it.isAbstract }
 
         for (candidate in candidates) {
@@ -86,12 +85,11 @@ class SyncTemplateService(
                 )
             }
         }
-        val versionedName = if (candidates.isEmpty() && imsTemplateRepository.findAll().collectList().awaitSingle()
-                .none { it.name == spec.name }
-        ) {
+        val existingNames = imsTemplateRepository.findAll().collectList().awaitSingle().map { it.name }.toSet()
+        val versionedName = if (spec.name !in existingNames) {
             spec.name
         } else {
-            "${spec.name} (v${candidates.size + 1})"
+            generateSequence(candidates.size + 1) { it + 1 }.map { "${spec.name} (v$it)" }.first { it !in existingNames }
         }
         val template = IMSTemplate(versionedName, spec.description, wanted.ims.toMutableMap(), false, false)
         template.imsProjectTemplate().value =

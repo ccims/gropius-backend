@@ -19,7 +19,8 @@ import java.time.ZonedDateTime
 /**
  * Read access (for api-public) to the sync data written by api-sync: SyncLinks, SyncNotifications and the sync state of
  * IMSProjects. These are plain Neo4j nodes (not GraphGlue nodes), so permissions are checked here: link and notification
- * data of an IMSProject is only returned if the user has READ on that IMSProject.
+ * data of an IMSProject is only returned if the user has READ on that IMSProject; detailed error texts (notification
+ * messages, `lastError` of the status) additionally need MANAGE_IMS on the Trackable of the IMSProject.
  *
  * @param repository used to load IMSProjects
  * @param neo4jClient used to read the sync nodes
@@ -99,16 +100,37 @@ class SyncReadService(
             )
         ).map { map(it["n"]) }
         val readable = readableProjects(records.mapNotNull { it["projectId"] as String? }.toSet(), authorizationContext)
-        return records.filter { it["projectId"] in readable }.map { toNotification(it) }
+        val managed = readable.filterValues { canSeeDetails(it, authorizationContext) }.keys
+        return records.filter { it["projectId"] in readable }.map { toNotification(it, it["projectId"] in managed) }
+    }
+
+    /**
+     * True if the user may see detailed sync error texts (notification messages, `lastError`) of the IMSProject:
+     * MANAGE_IMS on its Trackable. These texts can contain raw responses of the IMS.
+     *
+     * @param project the IMSProject
+     * @param authorizationContext the user, null = no permission check
+     * @return true if allowed
+     */
+    suspend fun canSeeDetails(project: IMSProject, authorizationContext: GropiusAuthorizationContext?): Boolean {
+        return authorizationContext == null || evaluatePermission(
+            project.trackable().value, Permission(TrackablePermission.MANAGE_IMS, authorizationContext)
+        )
     }
 
     /**
      * Sync status of an IMSProject: state `status` written by the sync service + link / notification counts
      *
      * @param imsProjectId the IMSProject (the caller must have checked READ)
+     * @param authorizationContext the user, null = no permission check; `lastError` is only returned with MANAGE_IMS
+     *   on the Trackable of the IMSProject ([canSeeDetails])
      * @return the status
      */
-    suspend fun status(imsProjectId: String): IMSProjectSyncStatus {
+    suspend fun status(
+        imsProjectId: String, authorizationContext: GropiusAuthorizationContext? = null
+    ): IMSProjectSyncStatus {
+        val showDetails = authorizationContext == null ||
+                canSeeDetails(repository.findById(imsProjectId).awaitSingle(), authorizationContext)
         val record = query(
             """
             OPTIONAL MATCH (s:${SyncGraph.STATE} {key: ${'$'}stateKey})
@@ -128,7 +150,7 @@ class SyncReadService(
         val issueCounts = links.filter { it.startsWith("ISSUE|") }.groupingBy { it.substringAfter('|') }.eachCount()
         return IMSProjectSyncStatus(
             lastCycleAt = reported.lastCycleAt,
-            lastError = reported.lastError,
+            lastError = reported.lastError?.takeIf { showDetails },
             lastErrorAt = reported.lastErrorAt,
             lastSuccessAt = reported.lastSuccessAt,
             consecutiveFailures = reported.consecutiveFailures,
@@ -204,7 +226,7 @@ class SyncReadService(
             RETURN n {.*} AS n
             """.trimIndent(), mapOf("id" to id, "userId" to authorizationContext.userId)
         ).single()
-        return toNotification(map(record["n"]))
+        return toNotification(map(record["n"]), true)
     }
 
     /**
@@ -222,12 +244,18 @@ class SyncReadService(
         }.associateBy { it.rawId!! }
     }
 
-    private fun toNotification(n: Map<String, Any?>) = SyncNotification(
+    /**
+     * Converts a stored notification
+     *
+     * @param n the stored properties
+     * @param showDetails if false, the message is replaced by [REDACTED_MESSAGE]
+     */
+    private fun toNotification(n: Map<String, Any?>, showDetails: Boolean) = SyncNotification(
         id = n["id"] as String,
         severity = runCatching { enumValueOf<SyncNotificationSeverity>(n["severity"] as String) }
             .getOrDefault(SyncNotificationSeverity.INFO),
         code = n["code"] as String? ?: "",
-        message = n["message"] as String? ?: "",
+        message = if (showDetails) n["message"] as String? ?: "" else REDACTED_MESSAGE,
         createdAt = toOffsetDateTime(n["createdAt"]) ?: OffsetDateTime.now(),
         imsProjectId = n["projectId"] as String,
         issueId = n["issueId"] as String?,
@@ -261,5 +289,8 @@ class SyncReadService(
          * "lastSuccessAt": ISO-8601|null, "consecutiveFailures": int}` (the last two since 2026-12; see [parseStatus])
          */
         const val STATUS_KEY = "status"
+
+        /** Message of notifications for users without MANAGE_IMS on the Trackable of the IMSProject */
+        const val REDACTED_MESSAGE = ""
     }
 }

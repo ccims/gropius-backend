@@ -7,6 +7,9 @@ import gropius.model.sync.IMSProjectSyncStatus
 import gropius.model.sync.SyncNotification
 import gropius.model.template.BaseTemplate
 import gropius.service.sync.SyncReadService
+import gropius.authorization.checkPermission
+import gropius.authorization.gropiusAuthorizationContext
+import graphql.schema.DataFetchingEnvironment
 import org.springframework.beans.factory.annotation.Autowired
 import gropius.model.template.IMSProjectTemplate
 import gropius.model.template.MutableTemplatedNode
@@ -60,26 +63,37 @@ class IMSProject(
     @FilterProperty
     val imsIssues by NodeSetProperty<IMSIssue>()
 
-    @GraphQLDescription("Sync status of this IMSProject (reported by the sync service, link and notification counts).")
+    @GraphQLDescription(
+        """Sync status of this IMSProject (reported by the sync service, link and notification counts).
+        lastError is null unless the user has MANAGE_IMS on the Trackable."""
+    )
     suspend fun syncStatus(
+        dfe: DataFetchingEnvironment,
         @GraphQLIgnore
         @Autowired
         syncReadService: SyncReadService
     ): IMSProjectSyncStatus {
-        return syncReadService.status(rawId!!)
+        return syncReadService.status(rawId!!, if (dfe.checkPermission) dfe.gropiusAuthorizationContext else null)
     }
 
-    @GraphQLDescription("Sync notifications about this IMSProject (including those about its Issues), latest first.")
+    @GraphQLDescription(
+        """Sync notifications about this IMSProject (including those about its Issues), latest first.
+        The message is empty unless the user has MANAGE_IMS on the Trackable."""
+    )
     suspend fun syncNotifications(
         @GraphQLDescription("If true, also acknowledged notifications are returned, defaults to false")
         includeAcknowledged: Boolean?,
         @GraphQLDescription("Maximum number of notifications, defaults to 50")
         first: Int?,
+        dfe: DataFetchingEnvironment,
         @GraphQLIgnore
         @Autowired
         syncReadService: SyncReadService
     ): List<SyncNotification> {
-        // the IMSProject itself is readable (GraphGlue checked READ), so no further check is needed
-        return syncReadService.notifications(null, rawId, includeAcknowledged ?: false, first ?: 50, null)
+        // the IMSProject itself is readable (GraphGlue checked READ); messages need MANAGE_IMS (checked by the service)
+        return syncReadService.notifications(
+            null, rawId, includeAcknowledged ?: false, first ?: 50,
+            if (dfe.checkPermission) dfe.gropiusAuthorizationContext else null
+        )
     }
 }

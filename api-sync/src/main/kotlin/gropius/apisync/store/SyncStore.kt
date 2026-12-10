@@ -508,11 +508,16 @@ class SyncStore(private val client: ReactiveNeo4jClient, private val objectMappe
 
     /**
      * Records a notification. Also sets the `last-notification` templated field of the IMSProject / IMSIssue if their
-     * template has one, so that existing frontends can show it.
+     * template has one, so that existing frontends can show it. Templated fields are readable with plain READ, so
+     * they only get severity and code; the message (may contain raw error text) is only readable with MANAGE_IMS via
+     * the sync notifications of the public API.
      */
     suspend fun notify(input: SyncNotificationInput) {
         val lastNotification = objectMapper.writeValueAsString(
-            mapOf("title" to "${input.severity}: ${input.code}", "content" to input.message)
+            mapOf(
+                "title" to "${input.severity}: ${input.code}",
+                "content" to "Details: sync notifications of the IMSProject (requires MANAGE_IMS)"
+            )
         )
         query(
             """

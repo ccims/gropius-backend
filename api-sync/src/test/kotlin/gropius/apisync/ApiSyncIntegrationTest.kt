@@ -768,7 +768,8 @@ class ApiSyncIntegrationTest : ApiSyncTestBase() {
               }
             }
         """.trimIndent()
-        val first = graphql(migrate, mapOf("ims" to fixture.imsId, "type" to type)).path("syncMigrateLegacyIms")
+        assertHasErrors(graphqlRaw(migrate, mapOf("ims" to fixture.imsId, "type" to type)))
+        val first = graphql(migrate, mapOf("ims" to fixture.imsId, "type" to type), ADMIN_TOKEN).path("syncMigrateLegacyIms")
         assertEquals(4, first.path("switchedNodes").asInt(), first.toString())
         assertEquals(1, first.path("createdLinks").asInt(), first.toString())
 
@@ -799,7 +800,7 @@ class ApiSyncIntegrationTest : ApiSyncTestBase() {
         assertEquals(origin, snap.path("origin").asString())
         assertEquals("IMPORTED", snap.path("provenance").path("kind").asString())
 
-        val again = graphql(migrate, mapOf("ims" to fixture.imsId, "type" to type)).path("syncMigrateLegacyIms")
+        val again = graphql(migrate, mapOf("ims" to fixture.imsId, "type" to type), ADMIN_TOKEN).path("syncMigrateLegacyIms")
         assertEquals(0, again.path("switchedNodes").asInt())
         assertEquals(0, again.path("createdLinks").asInt())
         assertEquals(1, again.path("existingLinks").asInt())
@@ -813,10 +814,11 @@ class ApiSyncIntegrationTest : ApiSyncTestBase() {
             "issueId" to issueId, "nativeId" to "12345", "nativeNumber" to "7",
             "comments" to listOf(mapOf("commentId" to commentId, "nativeId" to "c-900"))
         ))
-        val imported = graphql(importLegacy, mapOf("p" to fixture.imsProjectId, "links" to legacyLinks)).path("syncImportLegacyLinks")
+        assertHasErrors(graphqlRaw(importLegacy, mapOf("p" to fixture.imsProjectId, "links" to legacyLinks)))
+        val imported = graphql(importLegacy, mapOf("p" to fixture.imsProjectId, "links" to legacyLinks), ADMIN_TOKEN).path("syncImportLegacyLinks")
         assertEquals(1, imported.path("createdLinks").asInt(), imported.toString())
         assertEquals(1, imported.path("existingLinks").asInt())
-        val importedAgain = graphql(importLegacy, mapOf("p" to fixture.imsProjectId, "links" to legacyLinks)).path("syncImportLegacyLinks")
+        val importedAgain = graphql(importLegacy, mapOf("p" to fixture.imsProjectId, "links" to legacyLinks), ADMIN_TOKEN).path("syncImportLegacyLinks")
         assertEquals(0, importedAgain.path("createdLinks").asInt())
         assertEquals(2, importedAgain.path("existingLinks").asInt())
         val commentLink = graphql(

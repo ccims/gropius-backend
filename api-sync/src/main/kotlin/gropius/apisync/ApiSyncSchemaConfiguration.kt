@@ -2,17 +2,31 @@ package gropius.apisync
 
 import gropius.dto.input.common.JSONFieldInput
 import graphql.Scalars
+import graphql.schema.GraphQLFieldDefinition
 import graphql.schema.GraphQLInputObjectField
 import graphql.schema.GraphQLInputObjectType
 import graphql.schema.GraphQLNonNull
+import graphql.schema.GraphQLObjectType
+import graphql.schema.GraphQLSchema
+import graphql.schema.GraphQLSchemaElement
 import graphql.schema.GraphQLTypeReference
+import graphql.schema.GraphQLTypeVisitorStub
+import graphql.schema.SchemaTransformer
+import graphql.util.TraversalControl
+import graphql.util.TraverserContext
+import graphql.util.TreeTransformerUtil
+import io.github.graphglue.graphql.GraphglueSchema
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import org.springframework.context.annotation.Primary
+import org.springframework.context.annotation.PropertySource
 
 /**
- * Additional schema types of api-sync
+ * Additional schema types of api-sync, the api-sync schema and the api-sync property defaults
+ * (`api-sync-defaults.properties`: GraphiQL and `/sdl` disabled).
  */
 @Configuration
+@PropertySource("classpath:api-sync-defaults.properties")
 class ApiSyncSchemaConfiguration {
 
     /**
@@ -35,4 +49,43 @@ class ApiSyncSchemaConfiguration {
                 .type(GraphQLTypeReference.typeRef("JSON"))
         )
         .build()
+
+    /**
+     * The schema served by api-sync: the GraphGlue schema without GraphGlue's generic top-level queries (`node`,
+     * `projects`, `searchIssues`, ...). api-sync sets no authorization context, so these would read the whole graph
+     * without permission checks; only the `sync*` operations remain.
+     *
+     * @param graphglueSchema the generated schema
+     * @return the restricted schema
+     */
+    @Bean
+    @Primary
+    fun apiSyncSchema(graphglueSchema: GraphglueSchema): GraphQLSchema = restrictToSyncOperations(graphglueSchema.schema)
+
+    companion object {
+        /** Prefix of the operations of api-sync */
+        const val SYNC_PREFIX = "sync"
+
+        /**
+         * Removes all fields of the root operation types (Query, Mutation, Subscription) not starting with [SYNC_PREFIX]
+         *
+         * @param schema the full schema
+         * @return the restricted schema
+         */
+        fun restrictToSyncOperations(schema: GraphQLSchema): GraphQLSchema {
+            val roots = listOfNotNull(schema.queryType, schema.mutationType, schema.subscriptionType)
+                .map { it.name }.toSet()
+            return SchemaTransformer.transformSchema(schema, object : GraphQLTypeVisitorStub() {
+                override fun visitGraphQLFieldDefinition(
+                    node: GraphQLFieldDefinition, context: TraverserContext<GraphQLSchemaElement>
+                ): TraversalControl {
+                    val parent = context.parentNode
+                    if (parent is GraphQLObjectType && parent.name in roots && !node.name.startsWith(SYNC_PREFIX)) {
+                        return TreeTransformerUtil.deleteNode(context)
+                    }
+                    return TraversalControl.CONTINUE
+                }
+            })
+        }
+    }
 }

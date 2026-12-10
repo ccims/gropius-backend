@@ -50,6 +50,8 @@ import kotlin.test.fail
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties = [
         "gropius.api.sync.api-token=test-token",
+        "gropius.api.sync.admin-token=test-admin-token",
+        "gropius.api.sync.tokens=scopedims=test-scoped-token;otherims, thirdims = test-other-token",
         "gropius.api.sync.instance-name=test-instance",
         "gropius.core.create-indices-on-startup=true",
         "graphglue.core.use-neo4j-plugin=true"
@@ -93,8 +95,8 @@ abstract class ApiSyncTestBase {
     /**
      * Executes a GraphQL request and fails on errors, returns `data`
      */
-    fun graphql(query: String, variables: Map<String, Any?> = emptyMap()): JsonNode {
-        val result = graphqlRaw(query, variables)
+    fun graphql(query: String, variables: Map<String, Any?> = emptyMap(), token: String = TOKEN): JsonNode {
+        val result = graphqlRaw(query, variables, token)
         val errors = result.path("errors")
         if (!errors.isMissingNode && errors.size() > 0) {
             fail("GraphQL errors: $errors")
@@ -120,7 +122,8 @@ abstract class ApiSyncTestBase {
         val adminId: String,
         val issueTemplateId: String,
         val openStateId: String,
-        val closedStateId: String
+        val closedStateId: String,
+        val imsType: String = "testims"
     ) {
         val admin get() = GropiusAuthorizationContext(adminId, false)
     }
@@ -128,8 +131,8 @@ abstract class ApiSyncTestBase {
     /**
      * Registers templates for [imsType] (via api-sync) and creates an IMS + IMSProject + project + issue template
      */
-    fun createFixture(imsType: String = "testims"): Fixture = runBlocking {
-        val templateId = ensureTemplates(imsType).path("imsTemplateId").asString()
+    fun createFixture(imsType: String = "testims", token: String = TOKEN): Fixture = runBlocking {
+        val templateId = ensureTemplates(imsType, token = token).path("imsTemplateId").asString()
         val suffix = UUID.randomUUID().toString().take(8)
         val admin = nodeRepository.save(GropiusUser("Admin $suffix", null, null, "admin-$suffix", true))
             .awaitSingle() as GropiusUser
@@ -166,14 +169,17 @@ abstract class ApiSyncTestBase {
         val savedImsProject = nodeRepository.save(imsProject).awaitSingle() as IMSProject
         Fixture(
             project.rawId!!, savedIms.rawId!!, savedImsProject.rawId!!, project.rawId!!, admin.rawId!!,
-            issueTemplateId, savedOpen.rawId!!, savedClosed.rawId!!
+            issueTemplateId, savedOpen.rawId!!, savedClosed.rawId!!, imsType
         )
     }
 
     /**
      * Calls syncEnsureTemplates with the standard field layout of sync-core's StandardImsTypeDescriptor
      */
-    fun ensureTemplates(imsType: String, extraUserFields: Map<String, String> = emptyMap()): JsonNode {
+    fun ensureTemplates(
+        imsType: String, extraUserFields: Map<String, String> = emptyMap(), token: String = TOKEN,
+        name: String = "Template $imsType"
+    ): JsonNode {
         val common = mapOf(
             "default-type" to """{"nullable":true,"type":"string","metadata":{"gropius-node":"IssueType"}}""",
             "default-template" to """{"nullable":true,"type":"string","metadata":{"gropius-node":"IssueTemplate"}}""",
@@ -181,12 +187,12 @@ abstract class ApiSyncTestBase {
         )
         val spec = mapOf(
             "imsType" to imsType,
-            "name" to "Template $imsType",
+            "name" to name,
             "description" to "test",
             "imsFields" to mapOf(
                 "$imsType-url" to """{"type":"string"}""",
                 "$imsType-api-url" to """{"nullable":true,"type":"string"}""",
-                "sync-user" to """{"nullable":true,"type":"string"}"""
+                "sync-user" to """{"nullable":true,"type":"string","metadata":{"gropius-node":"IMSUser"}}"""
             ) + common,
             "imsProjectFields" to mapOf(
                 "project" to """{"type":"string"}""",
@@ -208,14 +214,17 @@ abstract class ApiSyncTestBase {
             mutation(${'$'}spec: SyncImsTemplateSpecInput!) {
               syncEnsureTemplates(spec: ${'$'}spec) { imsTemplateId created updated message }
             }
-            """.trimIndent(), mapOf("spec" to spec)
+            """.trimIndent(), mapOf("spec" to spec), token
         ).path("syncEnsureTemplates")
     }
 
     /**
      * Ensures an IMSUser for a native user id
      */
-    fun ensureUser(fixture: Fixture, nativeId: String, username: String = "user$nativeId", isBot: Boolean = false): String {
+    fun ensureUser(
+        fixture: Fixture, nativeId: String, username: String = "user$nativeId", isBot: Boolean = false,
+        token: String = TOKEN
+    ): String {
         return graphql(
             """
             mutation(${'$'}imsId: String!, ${'$'}user: SyncNativeUserInput!, ${'$'}fields: JSON) {
@@ -225,13 +234,22 @@ abstract class ApiSyncTestBase {
             mapOf(
                 "imsId" to fixture.imsId,
                 "user" to mapOf("id" to nativeId, "username" to username, "displayName" to username.uppercase(), "isBot" to isBot),
-                "fields" to mapOf("username" to username, "is_bot" to isBot, "testims_id" to nativeId)
-            )
+                "fields" to mapOf("username" to username, "is_bot" to isBot, "${fixture.imsType}_id" to nativeId)
+            ), token
         ).path("syncEnsureImsUser").asString()
     }
 
     companion object {
         const val TOKEN = "test-token"
+
+        /** Admin token (migration mutations) */
+        const val ADMIN_TOKEN = "test-admin-token"
+
+        /** Token scoped to the IMS type `scopedims` */
+        const val SCOPED_TOKEN = "test-scoped-token"
+
+        /** Token scoped to the IMS types `otherims` and `thirdims` */
+        const val OTHER_TOKEN = "test-other-token"
 
         private val neo4jUri: String by lazy {
             System.getProperty("gropius.apisync.test.neo4jUri") ?: run {
