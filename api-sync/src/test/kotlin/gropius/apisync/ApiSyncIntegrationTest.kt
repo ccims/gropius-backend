@@ -670,6 +670,43 @@ class ApiSyncIntegrationTest : ApiSyncTestBase() {
         assertTrue(result.path("syncNotify").asBoolean())
     }
 
+    @Test
+    fun `notifications whose condition is gone are resolved by code, project and issue`() {
+        val fixture = createFixture()
+        val other = createFixture()
+        val alice = ensureUser(fixture, "1", "alice")
+        val issueId = importIssue(fixture, "400", alice).path("issueId").asString()
+        fun notify(projectId: String, issue: String?, code: String) = graphql(
+            "mutation(${'$'}n: SyncNotificationInput!) { syncNotify(notification: ${'$'}n) }",
+            mapOf("n" to mapOf("projectId" to projectId, "issueId" to issue, "severity" to "ERROR", "code" to code, "message" to "m"))
+        )
+        fun resolve(projectId: String, issue: String?, code: String) = graphql(
+            "mutation(${'$'}p: String!, ${'$'}i: String, ${'$'}c: String!) { syncResolveNotifications(projectId: ${'$'}p, issueId: ${'$'}i, code: ${'$'}c) }",
+            mapOf("p" to projectId, "i" to issue, "c" to code)
+        ).path("syncResolveNotifications").asInt()
+        fun open(projectId: String) = runBlocking {
+            syncReadService.notifications(null, projectId, false, 100, null).map { it.code to it.issueId }.sortedBy { it.toString() }
+        }
+        notify(fixture.imsProjectId, null, "AUTH_FAILED")
+        notify(fixture.imsProjectId, null, "AUTH_FAILED")
+        notify(fixture.imsProjectId, issueId, "AUTH_FAILED")
+        notify(fixture.imsProjectId, issueId, "UNTRUSTED_COMMENTS_HELD")
+        notify(fixture.imsProjectId, null, "CONFIG_INVALID")
+        notify(other.imsProjectId, null, "AUTH_FAILED")
+
+        assertEquals(2, resolve(fixture.imsProjectId, null, "AUTH_FAILED"))
+        assertEquals(0, resolve(fixture.imsProjectId, null, "AUTH_FAILED"), "already resolved")
+        assertEquals(1, resolve(fixture.imsProjectId, issueId, "UNTRUSTED_COMMENTS_HELD"))
+        assertEquals(
+            listOf("AUTH_FAILED" to issueId, "CONFIG_INVALID" to null).sortedBy { it.toString() }, open(fixture.imsProjectId)
+        )
+        assertEquals(listOf("AUTH_FAILED" to null), open(other.imsProjectId), "other projects untouched")
+        val resolved = runBlocking { syncReadService.notifications(null, fixture.imsProjectId, true, 100, null) }
+            .filter { it.acknowledgedAt != null }
+        assertEquals(3, resolved.size)
+        assertTrue(resolved.all { it.acknowledgedById == null }, "resolved by the sync, not by a user")
+    }
+
     /**
      * Turns data of the new sync into data as the old sync left it: legacy templates (old field layout), no links,
      * no origins / provenance, IMSIssue with numeric id / number
