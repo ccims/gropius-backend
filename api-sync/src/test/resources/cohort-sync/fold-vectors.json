@@ -1,0 +1,2831 @@
+{
+ "schema": 1,
+ "description": "Shared fold vectors for the cohort extension of api-sync (design §3.1, contract api-sync-contract.graphql). Run by gropius-sync sync-emulators FoldVectorsTest against InMemoryGropius and meant to be run by api-sync (WP1a) against the real fold. Semantics notes: sync-rework notes/cohort-sync/wp3.md §2.",
+ "conventions": [
+  "Strings starting with '$' are references: '$<ref>' of a fixture entity (template, state, type, priority, assignment / relation type, trackable, IMS, IMSProject, user) or of an id captured in an earlier step of the same vector (issues, assignments, relations). Any other string is literal.",
+  "Fixture: each vector starts from a fresh instance with the fixture. Templates: own vocabulary only; 'extends' inherits parents' states / types / priorities / assignment and relation types / fieldSpecs (effective vocabulary). Projects: 'scope' = SYNC_SCOPE trackables; 'fields' = IMSProject templated fields. gropiusUsers 'read' = trackables with READ.",
+  "Steps run in order. 'create': LOCAL issue created by 'by' at 'at' on 'trackables' (first = the one it is created on, all are initial trackables) with optional templateId / typeId / stateId / priorityId / fields (defaults: the vectors always pass templateId where it matters). 'import': syncImportIssue(project, input) with the input in sync-core ImportIssueInput JSON. 'apply': syncApplyChanges(issue, project, changes) with changes in sync-core IncomingChange JSON (serial names = SyncIncomingChangeType values). 'local': the same change JSON performed by a LOCAL user ('by') at the change's 'at' (core services with an explicit timestamp). 'link': syncUpsertLink of an ACTIVE issue link (project, issue, nativeId).",
+  "'before': steps to run first. 'capture': {'issue': name} for create / import; {'assignments' | 'relations': {changeIndex: name}} for apply / import; a name for a local assignmentAdded / relationAdded.",
+  "'error': the step must fail (the text says why; messages are not compared) and must change nothing (snapshot of the issue unchanged apart from nothing; no issue / link created by a failed import). 'expectCreated': the returned createdAssignments / createdRelations must map these indices to these ids. 'expectExisted': value of ImportIssueResult.existed. 'bumps': these issues' sequences must be higher after the step than before.",
+  "'expect' (per step: after it; per vector: at the end): per issue ref a partial snapshot. Scalars: template, type, state ({id, open}), priority (null = none), open, title as FieldState {value, changedAt, provenance}. templatedFields: {name: FieldState} = exactly the fields of the issue's current template. trackables: {trackableRef: {addedAt, provenance}} = exactly the current trackables. assignments: {ref: {user, typeId, assignedAt, provenance, typeChangedAt, typeProvenance}} = exactly the active assignments ('user' = the assigned user's node). relations: {ref: {target, typeId, createdAt, provenance, typeChangedAt, typeProvenance}} = exactly the active outgoing relations. assignees: list of user refs of the untyped view, ordered by assignedAt. Provenance objects are partial (only given keys compared). Keys not given are not compared. 'feed': {projectRef: {includes, excludes}} over syncChanges(project, 0).",
+  "Times are UTC instants; all LOCAL creations happen at the given 'at'."
+ ],
+ "fixture": {
+  "trackables": [
+   {
+    "ref": "P",
+    "name": "cohort",
+    "kind": "PROJECT"
+   },
+   {
+    "ref": "C1",
+    "name": "app",
+    "kind": "COMPONENT"
+   },
+   {
+    "ref": "C2",
+    "name": "server",
+    "kind": "COMPONENT"
+   },
+   {
+    "ref": "C3",
+    "name": "docs",
+    "kind": "COMPONENT"
+   },
+   {
+    "ref": "X",
+    "name": "other team",
+    "kind": "COMPONENT"
+   },
+   {
+    "ref": "Y",
+    "name": "other ims",
+    "kind": "COMPONENT"
+   }
+  ],
+  "components": {
+   "P": [
+    "C1",
+    "C2",
+    "C3"
+   ]
+  },
+  "templates": [
+   {
+    "ref": "T1",
+    "name": "Task",
+    "fieldSpecs": {
+     "size": {
+      "enum": [
+       "S",
+       "M",
+       "L"
+      ],
+      "nullable": true
+     },
+     "points": {
+      "type": "int32",
+      "nullable": true
+     }
+    },
+    "states": [
+     {
+      "ref": "T1.todo",
+      "name": "Todo",
+      "open": true
+     },
+     {
+      "ref": "T1.doing",
+      "name": "Doing",
+      "open": true
+     },
+     {
+      "ref": "T1.done",
+      "name": "Done",
+      "open": false
+     }
+    ],
+    "types": [
+     {
+      "ref": "T1.task",
+      "name": "Task"
+     },
+     {
+      "ref": "T1.bug",
+      "name": "Bug"
+     }
+    ],
+    "priorities": [
+     {
+      "ref": "T1.low",
+      "name": "Low",
+      "value": 1
+     },
+     {
+      "ref": "T1.high",
+      "name": "High",
+      "value": 2
+     }
+    ],
+    "assignmentTypes": [
+     {
+      "ref": "T1.dev",
+      "name": "Developer"
+     },
+     {
+      "ref": "T1.rev",
+      "name": "Reviewer"
+     }
+    ],
+    "relationTypes": [
+     {
+      "ref": "T1.dep",
+      "name": "depends on",
+      "inverseName": "blocks"
+     }
+    ]
+   },
+   {
+    "ref": "TB",
+    "name": "Base",
+    "abstract": true,
+    "fieldSpecs": {
+     "size": {
+      "enum": [
+       "S",
+       "M",
+       "L"
+      ],
+      "nullable": true
+     }
+    },
+    "states": [
+     {
+      "ref": "TB.open",
+      "name": "Open",
+      "open": true
+     },
+     {
+      "ref": "TB.closed",
+      "name": "Closed",
+      "open": false
+     }
+    ],
+    "assignmentTypes": [
+     {
+      "ref": "TB.owner",
+      "name": "Owner"
+     }
+    ]
+   },
+   {
+    "ref": "T2",
+    "name": "Epic",
+    "extends": [
+     "TB"
+    ],
+    "fieldSpecs": {
+     "goal": {
+      "type": "string",
+      "nullable": true
+     }
+    },
+    "types": [
+     {
+      "ref": "T2.epic",
+      "name": "Epic"
+     }
+    ],
+    "priorities": [
+     {
+      "ref": "T2.urgent",
+      "name": "Urgent",
+      "value": 3
+     }
+    ],
+    "relationTypes": [
+     {
+      "ref": "T2.part",
+      "name": "part of",
+      "inverseName": "contains"
+     }
+    ]
+   },
+   {
+    "ref": "TD",
+    "name": "Old",
+    "deprecated": true,
+    "states": [
+     {
+      "ref": "TD.o",
+      "name": "Open",
+      "open": true
+     },
+     {
+      "ref": "TD.c",
+      "name": "Closed",
+      "open": false
+     }
+    ],
+    "types": [
+     {
+      "ref": "TD.old",
+      "name": "Old"
+     }
+    ]
+   }
+  ],
+  "ims": [
+   {
+    "ref": "I1",
+    "type": "gitlab"
+   },
+   {
+    "ref": "I2",
+    "type": "gitea"
+   }
+  ],
+  "projects": [
+   {
+    "ref": "PR",
+    "ims": "I1",
+    "trackable": "P",
+    "scope": [
+     "C1",
+     "C2"
+    ],
+    "fields": {
+     "default-template": "$T1"
+    }
+   },
+   {
+    "ref": "PR2",
+    "ims": "I1",
+    "trackable": "X",
+    "fields": {
+     "default-template": "$T1"
+    }
+   },
+   {
+    "ref": "PR3",
+    "ims": "I2",
+    "trackable": "Y",
+    "fields": {
+     "default-template": "$T1"
+    }
+   }
+  ],
+  "imsUsers": [
+   {
+    "ref": "u1",
+    "ims": "I1"
+   },
+   {
+    "ref": "u2",
+    "ims": "I1"
+   },
+   {
+    "ref": "uOther",
+    "ims": "I2"
+   }
+  ],
+  "gropiusUsers": [
+   {
+    "ref": "g1",
+    "read": [
+     "P",
+     "C1",
+     "C2",
+     "C3",
+     "X",
+     "Y"
+    ]
+   },
+   {
+    "ref": "g2",
+    "read": [
+     "X"
+    ]
+   }
+  ]
+ },
+ "vectors": [
+  {
+   "name": "import-cohort-fields",
+   "explain": "importIssue with trackableIds, templateId, typeId, stateId (agreeing with open), priorityId and fields: every value is set at createdAt with the issue's provenance; unset templated fields are null; open follows the state.",
+   "steps": [
+    {
+     "import": {
+      "project": "$PR",
+      "input": {
+       "nativeId": "n1",
+       "origin": "vec:n1",
+       "decision": "NEW_ORIGINAL",
+       "createdAt": "2026-12-01T10:00:00Z",
+       "authorImsUserId": "$u1",
+       "title": "t",
+       "body": "b",
+       "open": false,
+       "trackableIds": [
+        "$P",
+        "$C1"
+       ],
+       "templateId": "$T1",
+       "typeId": "$T1.bug",
+       "stateId": "$T1.done",
+       "priorityId": "$T1.high",
+       "fields": {
+        "size": "M"
+       },
+       "hops": 0
+      }
+     },
+     "capture": {
+      "issue": "A"
+     }
+    }
+   ],
+   "expect": {
+    "$A": {
+     "template": {
+      "value": "$T1",
+      "changedAt": "2026-12-01T10:00:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR",
+       "nativeId": "n1"
+      }
+     },
+     "type": {
+      "value": "$T1.bug",
+      "changedAt": "2026-12-01T10:00:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR",
+       "nativeId": "n1"
+      }
+     },
+     "state": {
+      "value": {
+       "id": "$T1.done",
+       "open": false
+      },
+      "changedAt": "2026-12-01T10:00:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR",
+       "nativeId": "n1"
+      }
+     },
+     "open": {
+      "value": false,
+      "changedAt": "2026-12-01T10:00:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR",
+       "nativeId": "n1"
+      }
+     },
+     "priority": {
+      "value": "$T1.high",
+      "changedAt": "2026-12-01T10:00:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR",
+       "nativeId": "n1"
+      }
+     },
+     "templatedFields": {
+      "size": {
+       "value": "M",
+       "changedAt": "2026-12-01T10:00:00Z",
+       "provenance": {
+        "kind": "IMPORTED",
+        "projectId": "$PR",
+        "nativeId": "n1"
+       }
+      },
+      "points": {
+       "value": null,
+       "changedAt": "2026-12-01T10:00:00Z",
+       "provenance": {
+        "kind": "IMPORTED",
+        "projectId": "$PR",
+        "nativeId": "n1"
+       }
+      }
+     },
+     "trackables": {
+      "$P": {
+       "addedAt": "2026-12-01T10:00:00Z",
+       "provenance": {
+        "kind": "IMPORTED",
+        "projectId": "$PR",
+        "nativeId": "n1"
+       }
+      },
+      "$C1": {
+       "addedAt": "2026-12-01T10:00:00Z",
+       "provenance": {
+        "kind": "IMPORTED",
+        "projectId": "$PR",
+        "nativeId": "n1"
+       }
+      }
+     },
+     "assignments": {},
+     "relations": {}
+    }
+   }
+  },
+  {
+   "name": "import-defaults",
+   "explain": "importIssue without cohort fields: template = IMSProject default-template, type = default-type or else the first type by name (Bug < Task), state = stateFor(template, open): a state named open/closed, else the first by name with that flag (closed: Done); no priority; fields null; trackables = primary only.",
+   "steps": [
+    {
+     "import": {
+      "project": "$PR",
+      "input": {
+       "nativeId": "n2",
+       "origin": "vec:n2",
+       "decision": "NEW_ORIGINAL",
+       "createdAt": "2026-12-01T10:00:00Z",
+       "authorImsUserId": "$u1",
+       "title": "t",
+       "body": "b",
+       "open": false
+      }
+     },
+     "capture": {
+      "issue": "A"
+     }
+    }
+   ],
+   "expect": {
+    "$A": {
+     "template": {
+      "value": "$T1",
+      "changedAt": "2026-12-01T10:00:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR",
+       "nativeId": "n2"
+      }
+     },
+     "type": {
+      "value": "$T1.bug",
+      "changedAt": "2026-12-01T10:00:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR",
+       "nativeId": "n2"
+      }
+     },
+     "state": {
+      "value": {
+       "id": "$T1.done",
+       "open": false
+      },
+      "changedAt": "2026-12-01T10:00:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR",
+       "nativeId": "n2"
+      }
+     },
+     "priority": {
+      "value": null,
+      "changedAt": "2026-12-01T10:00:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR",
+       "nativeId": "n2"
+      }
+     },
+     "templatedFields": {
+      "size": {
+       "value": null,
+       "changedAt": "2026-12-01T10:00:00Z",
+       "provenance": {
+        "kind": "IMPORTED",
+        "projectId": "$PR",
+        "nativeId": "n2"
+       }
+      },
+      "points": {
+       "value": null,
+       "changedAt": "2026-12-01T10:00:00Z",
+       "provenance": {
+        "kind": "IMPORTED",
+        "projectId": "$PR",
+        "nativeId": "n2"
+       }
+      }
+     },
+     "trackables": {
+      "$P": {
+       "addedAt": "2026-12-01T10:00:00Z"
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "import-validation",
+   "explain": "Invalid cohort import inputs are rejected as a whole (no issue, no link): a later valid import of the same nativeId creates the issue (existed = false).",
+   "steps": [
+    {
+     "import": {
+      "project": "$PR",
+      "input": {
+       "nativeId": "n3",
+       "origin": "vec:n3",
+       "decision": "NEW_ORIGINAL",
+       "createdAt": "2026-12-01T10:00:00Z",
+       "authorImsUserId": "$u1",
+       "title": "t",
+       "body": "b",
+       "open": true,
+       "trackableIds": [
+        "$C3"
+       ]
+      }
+     },
+     "error": "trackable outside primary ∪ scope (C3 is a component of P but not in scope)"
+    },
+    {
+     "import": {
+      "project": "$PR",
+      "input": {
+       "nativeId": "n3",
+       "origin": "vec:n3",
+       "decision": "NEW_ORIGINAL",
+       "createdAt": "2026-12-01T10:00:00Z",
+       "authorImsUserId": "$u1",
+       "title": "t",
+       "body": "b",
+       "open": true,
+       "templateId": "$TB"
+      }
+     },
+     "error": "abstract template"
+    },
+    {
+     "import": {
+      "project": "$PR",
+      "input": {
+       "nativeId": "n3",
+       "origin": "vec:n3",
+       "decision": "NEW_ORIGINAL",
+       "createdAt": "2026-12-01T10:00:00Z",
+       "authorImsUserId": "$u1",
+       "title": "t",
+       "body": "b",
+       "open": true,
+       "templateId": "$TD"
+      }
+     },
+     "error": "deprecated template"
+    },
+    {
+     "import": {
+      "project": "$PR",
+      "input": {
+       "nativeId": "n3",
+       "origin": "vec:n3",
+       "decision": "NEW_ORIGINAL",
+       "createdAt": "2026-12-01T10:00:00Z",
+       "authorImsUserId": "$u1",
+       "title": "t",
+       "body": "b",
+       "open": true,
+       "typeId": "$T2.epic"
+      }
+     },
+     "error": "type of another template"
+    },
+    {
+     "import": {
+      "project": "$PR",
+      "input": {
+       "nativeId": "n3",
+       "origin": "vec:n3",
+       "decision": "NEW_ORIGINAL",
+       "createdAt": "2026-12-01T10:00:00Z",
+       "authorImsUserId": "$u1",
+       "title": "t",
+       "body": "b",
+       "open": true,
+       "stateId": "$T1.done"
+      }
+     },
+     "error": "closed state with open = true"
+    },
+    {
+     "import": {
+      "project": "$PR",
+      "input": {
+       "nativeId": "n3",
+       "origin": "vec:n3",
+       "decision": "NEW_ORIGINAL",
+       "createdAt": "2026-12-01T10:00:00Z",
+       "authorImsUserId": "$u1",
+       "title": "t",
+       "body": "b",
+       "open": true,
+       "priorityId": "$T2.urgent"
+      }
+     },
+     "error": "priority of another template"
+    },
+    {
+     "import": {
+      "project": "$PR",
+      "input": {
+       "nativeId": "n3",
+       "origin": "vec:n3",
+       "decision": "NEW_ORIGINAL",
+       "createdAt": "2026-12-01T10:00:00Z",
+       "authorImsUserId": "$u1",
+       "title": "t",
+       "body": "b",
+       "open": true,
+       "fields": {
+        "goal": "x"
+       }
+      }
+     },
+     "error": "unknown templated field"
+    },
+    {
+     "import": {
+      "project": "$PR",
+      "input": {
+       "nativeId": "n3",
+       "origin": "vec:n3",
+       "decision": "NEW_ORIGINAL",
+       "createdAt": "2026-12-01T10:00:00Z",
+       "authorImsUserId": "$u1",
+       "title": "t",
+       "body": "b",
+       "open": true,
+       "fields": {
+        "size": "XL"
+       }
+      }
+     },
+     "error": "templated field value not valid for its JTD"
+    },
+    {
+     "import": {
+      "project": "$PR",
+      "input": {
+       "nativeId": "n3",
+       "origin": "vec:n3",
+       "decision": "NEW_ORIGINAL",
+       "createdAt": "2026-12-01T10:00:00Z",
+       "authorImsUserId": "$u1",
+       "title": "t",
+       "body": "b",
+       "open": true,
+       "changes": [
+        {
+         "type": "type",
+         "typeId": "$T2.epic",
+         "at": "2026-12-01T10:01:00Z",
+         "actorImsUserId": "$u1"
+        }
+       ]
+      }
+     },
+     "error": "invalid change in the import's changes (foreign type)"
+    },
+    {
+     "import": {
+      "project": "$PR",
+      "input": {
+       "nativeId": "n3",
+       "origin": "vec:n3",
+       "decision": "NEW_ORIGINAL",
+       "createdAt": "2026-12-01T10:00:00Z",
+       "authorImsUserId": "$u1",
+       "title": "t",
+       "body": "b",
+       "open": true
+      }
+     },
+     "capture": {
+      "issue": "A"
+     },
+     "expectExisted": false
+    }
+   ],
+   "expect": {
+    "$A": {
+     "trackables": {
+      "$P": {
+       "addedAt": "2026-12-01T10:00:00Z"
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "type-backdated-local-wins-tie",
+   "explain": "Type changes fold in timeline order (at, IMPORTED before LOCAL, insertion): a back-dated import does not override a later LOCAL change, an import at the same instant loses against LOCAL, a later import wins; provenance carries nativeId and hops of the change.",
+   "steps": [
+    {
+     "create": {
+      "trackables": [
+       "$P"
+      ],
+      "at": "2026-12-01T10:00:00Z",
+      "by": "$g1",
+      "templateId": "$T1",
+      "typeId": "$T1.task"
+     },
+     "capture": {
+      "issue": "A"
+     }
+    },
+    {
+     "local": {
+      "issue": "$A",
+      "by": "$g1",
+      "change": {
+       "type": "type",
+       "typeId": "$T1.bug",
+       "at": "2026-12-01T10:10:00Z"
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "type",
+        "typeId": "$T1.task",
+        "nativeId": "e1",
+        "at": "2026-12-01T10:05:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "expect": {
+      "$A": {
+       "type": {
+        "value": "$T1.bug",
+        "changedAt": "2026-12-01T10:10:00Z",
+        "provenance": {
+         "kind": "LOCAL"
+        }
+       }
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "type",
+        "typeId": "$T1.task",
+        "nativeId": "e2",
+        "at": "2026-12-01T10:10:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "expect": {
+      "$A": {
+       "type": {
+        "value": "$T1.bug",
+        "changedAt": "2026-12-01T10:10:00Z",
+        "provenance": {
+         "kind": "LOCAL"
+        }
+       }
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "type",
+        "typeId": "$T1.task",
+        "nativeId": "e3",
+        "hops": 2,
+        "at": "2026-12-01T10:11:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "$A": {
+     "type": {
+      "value": "$T1.task",
+      "changedAt": "2026-12-01T10:11:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR",
+       "nativeId": "e3",
+       "hops": 2
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "issue-state-and-open",
+   "explain": "Exact states fold like types; `open` is derived from the latest state change (same changedAt / provenance). A plain `state {open}` change maps to the current state if it has that flag, else to stateFor(template, open).",
+   "steps": [
+    {
+     "create": {
+      "trackables": [
+       "$P"
+      ],
+      "at": "2026-12-01T10:00:00Z",
+      "by": "$g1",
+      "templateId": "$T1",
+      "stateId": "$T1.todo"
+     },
+     "capture": {
+      "issue": "A"
+     }
+    },
+    {
+     "local": {
+      "issue": "$A",
+      "by": "$g1",
+      "change": {
+       "type": "issueState",
+       "stateId": "$T1.doing",
+       "at": "2026-12-01T10:05:00Z"
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "issueState",
+        "stateId": "$T1.done",
+        "at": "2026-12-01T10:03:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "expect": {
+      "$A": {
+       "state": {
+        "value": {
+         "id": "$T1.doing",
+         "open": true
+        },
+        "changedAt": "2026-12-01T10:05:00Z",
+        "provenance": {
+         "kind": "LOCAL"
+        }
+       },
+       "open": {
+        "value": true,
+        "changedAt": "2026-12-01T10:05:00Z",
+        "provenance": {
+         "kind": "LOCAL"
+        }
+       }
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "state",
+        "open": true,
+        "at": "2026-12-01T10:07:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "expect": {
+      "$A": {
+       "state": {
+        "value": {
+         "id": "$T1.doing",
+         "open": true
+        },
+        "changedAt": "2026-12-01T10:07:00Z",
+        "provenance": {
+         "kind": "IMPORTED",
+         "projectId": "$PR"
+        }
+       }
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "state",
+        "open": false,
+        "at": "2026-12-01T10:08:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "expect": {
+      "$A": {
+       "state": {
+        "value": {
+         "id": "$T1.done",
+         "open": false
+        },
+        "changedAt": "2026-12-01T10:08:00Z",
+        "provenance": {
+         "kind": "IMPORTED",
+         "projectId": "$PR"
+        }
+       },
+       "open": {
+        "value": false,
+        "changedAt": "2026-12-01T10:08:00Z",
+        "provenance": {
+         "kind": "IMPORTED",
+         "projectId": "$PR"
+        }
+       }
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "issueState",
+        "stateId": "$TB.open",
+        "at": "2026-12-01T10:09:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "state of another template"
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "issueState",
+        "stateId": "$T1.todo",
+        "at": "2026-12-01T10:09:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "$A": {
+     "state": {
+      "value": {
+       "id": "$T1.todo",
+       "open": true
+      },
+      "changedAt": "2026-12-01T10:09:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR"
+      }
+     },
+     "open": {
+      "value": true,
+      "changedAt": "2026-12-01T10:09:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR"
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "priority-set-tie-remove",
+   "explain": "Priority changes incl. removal (priorityId null); an import at the same instant as a LOCAL change folds before it.",
+   "steps": [
+    {
+     "create": {
+      "trackables": [
+       "$P"
+      ],
+      "at": "2026-12-01T10:00:00Z",
+      "by": "$g1",
+      "templateId": "$T1"
+     },
+     "capture": {
+      "issue": "A"
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "priority",
+        "priorityId": "$T1.high",
+        "at": "2026-12-01T10:01:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     }
+    },
+    {
+     "local": {
+      "issue": "$A",
+      "by": "$g1",
+      "change": {
+       "type": "priority",
+       "priorityId": "$T1.low",
+       "at": "2026-12-01T10:02:00Z"
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "priority",
+        "priorityId": "$T1.high",
+        "at": "2026-12-01T10:02:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "expect": {
+      "$A": {
+       "priority": {
+        "value": "$T1.low",
+        "changedAt": "2026-12-01T10:02:00Z",
+        "provenance": {
+         "kind": "LOCAL"
+        }
+       }
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "priority",
+        "priorityId": "$T2.urgent",
+        "at": "2026-12-01T10:03:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "priority of another template"
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "priority",
+        "priorityId": null,
+        "at": "2026-12-01T10:03:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "$A": {
+     "priority": {
+      "value": null,
+      "changedAt": "2026-12-01T10:03:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR"
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "templated-fields",
+   "explain": "Templated fields fold per field name; JSON null clears; names and values are validated against the issue's template (JTD). Every field of the template is listed (null = unset) with the provenance of its latest change.",
+   "steps": [
+    {
+     "create": {
+      "trackables": [
+       "$P"
+      ],
+      "at": "2026-12-01T10:00:00Z",
+      "by": "$g1",
+      "templateId": "$T1"
+     },
+     "capture": {
+      "issue": "A"
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "field",
+        "name": "size",
+        "value": "L",
+        "at": "2026-12-01T10:02:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     }
+    },
+    {
+     "local": {
+      "issue": "$A",
+      "by": "$g1",
+      "change": {
+       "type": "field",
+       "name": "size",
+       "value": "S",
+       "at": "2026-12-01T10:04:00Z"
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "field",
+        "name": "size",
+        "value": "M",
+        "at": "2026-12-01T10:03:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "expect": {
+      "$A": {
+       "templatedFields": {
+        "size": {
+         "value": "S",
+         "changedAt": "2026-12-01T10:04:00Z",
+         "provenance": {
+          "kind": "LOCAL"
+         }
+        },
+        "points": {
+         "value": null,
+         "changedAt": "2026-12-01T10:00:00Z",
+         "provenance": {
+          "kind": "LOCAL"
+         }
+        }
+       }
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "field",
+        "name": "points",
+        "value": 5,
+        "at": "2026-12-01T10:05:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "field",
+        "name": "size",
+        "value": "XL",
+        "at": "2026-12-01T10:06:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "value not in the enum"
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "field",
+        "name": "goal",
+        "value": "x",
+        "at": "2026-12-01T10:06:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "field of another template"
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "field",
+        "name": "points",
+        "value": "5",
+        "at": "2026-12-01T10:06:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "string for int32"
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "field",
+        "name": "size",
+        "value": null,
+        "at": "2026-12-01T10:06:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "$A": {
+     "templatedFields": {
+      "size": {
+       "value": null,
+       "changedAt": "2026-12-01T10:06:00Z",
+       "provenance": {
+        "kind": "IMPORTED",
+        "projectId": "$PR"
+       }
+      },
+      "points": {
+       "value": 5,
+       "changedAt": "2026-12-01T10:05:00Z",
+       "provenance": {
+        "kind": "IMPORTED",
+        "projectId": "$PR"
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "trackables",
+   "explain": "trackableAdded / trackableRemoved: only primary ∪ scope trackables; adding a trackable the issue is on (at that time) and removing one it is not on are skipped; the issue must stay on at least one trackable (whole batch rejected). An issue removed from the primary stays in the IMSProject's change feed (linked / removed-from).",
+   "steps": [
+    {
+     "import": {
+      "project": "$PR",
+      "input": {
+       "nativeId": "n8",
+       "origin": "vec:n8",
+       "decision": "NEW_ORIGINAL",
+       "createdAt": "2026-12-01T10:00:00Z",
+       "authorImsUserId": "$u1",
+       "title": "t",
+       "body": "b",
+       "open": true
+      }
+     },
+     "capture": {
+      "issue": "A"
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "trackableAdded",
+        "trackableId": "$C1",
+        "at": "2026-12-01T10:02:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "trackableAdded",
+        "trackableId": "$C1",
+        "at": "2026-12-01T10:03:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "expect": {
+      "$A": {
+       "trackables": {
+        "$P": {
+         "addedAt": "2026-12-01T10:00:00Z"
+        },
+        "$C1": {
+         "addedAt": "2026-12-01T10:02:00Z",
+         "provenance": {
+          "kind": "IMPORTED",
+          "projectId": "$PR"
+         }
+        }
+       }
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "trackableRemoved",
+        "trackableId": "$C1",
+        "at": "2026-12-01T10:01:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "expect": {
+      "$A": {
+       "trackables": {
+        "$P": {
+         "addedAt": "2026-12-01T10:00:00Z"
+        },
+        "$C1": {
+         "addedAt": "2026-12-01T10:02:00Z"
+        }
+       }
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "trackableAdded",
+        "trackableId": "$X",
+        "at": "2026-12-01T10:04:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "trackable not in scope"
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "trackableAdded",
+        "trackableId": "$C3",
+        "at": "2026-12-01T10:04:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "component of the primary project, but not in scope"
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "trackableRemoved",
+        "trackableId": "$P",
+        "at": "2026-12-01T10:04:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "trackableAdded",
+        "trackableId": "$C2",
+        "at": "2026-12-01T10:05:00Z",
+        "actorImsUserId": "$u1"
+       },
+       {
+        "type": "trackableRemoved",
+        "trackableId": "$C1",
+        "at": "2026-12-01T10:05:00Z",
+        "actorImsUserId": "$u1"
+       },
+       {
+        "type": "trackableRemoved",
+        "trackableId": "$C2",
+        "at": "2026-12-01T10:06:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "would leave the issue on no trackable",
+     "expect": {
+      "$A": {
+       "trackables": {
+        "$C1": {
+         "addedAt": "2026-12-01T10:02:00Z"
+        }
+       }
+      }
+     }
+    }
+   ],
+   "expect": {
+    "$A": {
+     "trackables": {
+      "$C1": {
+       "addedAt": "2026-12-01T10:02:00Z",
+       "provenance": {
+        "kind": "IMPORTED",
+        "projectId": "$PR"
+       }
+      }
+     }
+    },
+    "feed": {
+     "$PR": {
+      "includes": [
+       "$A"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "feed-scope",
+   "explain": "The change feed of an IMSProject contains issues on its primary or scope trackables (and linked ones); issues of components that are not in scope are not in it, nor are issues on foreign trackables.",
+   "steps": [
+    {
+     "create": {
+      "trackables": [
+       "$C1"
+      ],
+      "at": "2026-12-01T10:00:00Z",
+      "by": "$g1"
+     },
+     "capture": {
+      "issue": "A"
+     }
+    },
+    {
+     "create": {
+      "trackables": [
+       "$C3"
+      ],
+      "at": "2026-12-01T10:00:00Z",
+      "by": "$g1"
+     },
+     "capture": {
+      "issue": "B"
+     }
+    },
+    {
+     "create": {
+      "trackables": [
+       "$X"
+      ],
+      "at": "2026-12-01T10:00:00Z",
+      "by": "$g1"
+     },
+     "capture": {
+      "issue": "C"
+     }
+    },
+    {
+     "create": {
+      "trackables": [
+       "$C2",
+       "$X"
+      ],
+      "at": "2026-12-01T10:00:00Z",
+      "by": "$g1"
+     },
+     "capture": {
+      "issue": "D"
+     }
+    }
+   ],
+   "expect": {
+    "feed": {
+     "$PR": {
+      "includes": [
+       "$A",
+       "$D"
+      ],
+      "excludes": [
+       "$B",
+       "$C"
+      ]
+     },
+     "$PR2": {
+      "includes": [
+       "$C",
+       "$D"
+      ],
+      "excludes": [
+       "$A",
+       "$B"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "assignments-typed-idempotent",
+   "explain": "assignmentAdded is idempotent per (issue, IMSProject, key): a replay returns the existing assignment, also after it was removed (never resurrected; a re-add needs a new key). Type changes fold in timeline order with their own provenance (typeChangedAt / typeProvenance); LOCAL wins ties. The untyped `assignees` view lists every active assignment (a user with two roles appears twice).",
+   "steps": [
+    {
+     "import": {
+      "project": "$PR",
+      "input": {
+       "nativeId": "n10",
+       "origin": "vec:n10",
+       "decision": "NEW_ORIGINAL",
+       "createdAt": "2026-12-01T10:00:00Z",
+       "authorImsUserId": "$u1",
+       "title": "t",
+       "body": "b",
+       "open": true
+      }
+     },
+     "capture": {
+      "issue": "A"
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "assignmentAdded",
+        "key": "k1",
+        "userId": "$u1",
+        "typeId": "$T1.dev",
+        "nativeId": "sec-1",
+        "at": "2026-12-01T10:01:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "capture": {
+      "assignments": {
+       "0": "A1"
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "assignmentAdded",
+        "key": "k1",
+        "userId": "$u1",
+        "typeId": "$T1.dev",
+        "at": "2026-12-01T10:01:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "expectCreated": {
+      "assignments": {
+       "0": "$A1"
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "assignmentAdded",
+        "key": "k2",
+        "userId": "$u1",
+        "typeId": "$T1.rev",
+        "at": "2026-12-01T10:02:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "capture": {
+      "assignments": {
+       "0": "A2"
+      }
+     },
+     "expect": {
+      "$A": {
+       "assignees": [
+        "$u1",
+        "$u1"
+       ]
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "assignmentTypeChanged",
+        "assignmentId": "$A1",
+        "typeId": "$T1.rev",
+        "at": "2026-12-01T10:03:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     }
+    },
+    {
+     "local": {
+      "issue": "$A",
+      "by": "$g1",
+      "change": {
+       "type": "assignmentTypeChanged",
+       "assignmentId": "$A1",
+       "typeId": "$T1.dev",
+       "at": "2026-12-01T10:03:00Z"
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "assignmentRemoved",
+        "assignmentId": "$A2",
+        "at": "2026-12-01T10:04:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "assignmentRemoved",
+        "assignmentId": "$A2",
+        "at": "2026-12-01T10:05:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "assignmentAdded",
+        "key": "k2",
+        "userId": "$u1",
+        "typeId": "$T1.rev",
+        "at": "2026-12-01T10:06:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "expectCreated": {
+      "assignments": {
+       "0": "$A2"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "$A": {
+     "assignments": {
+      "$A1": {
+       "user": "$u1",
+       "typeId": "$T1.dev",
+       "assignedAt": "2026-12-01T10:01:00Z",
+       "provenance": {
+        "kind": "IMPORTED",
+        "projectId": "$PR",
+        "nativeId": "sec-1"
+       },
+       "typeChangedAt": "2026-12-01T10:03:00Z",
+       "typeProvenance": {
+        "kind": "LOCAL"
+       }
+      }
+     },
+     "assignees": [
+      "$u1"
+     ]
+    }
+   }
+  },
+  {
+   "name": "assignment-validation",
+   "explain": "assignmentAdded users: an IMSUser of the IMSProject's IMS, or a GropiusUser with READ on one of the issue's trackables; anything else (IMSUser of another IMS, GropiusUser without READ, unknown id) is rejected. Types must belong to the issue's template; assignment ids must belong to the issue.",
+   "steps": [
+    {
+     "import": {
+      "project": "$PR",
+      "input": {
+       "nativeId": "n11",
+       "origin": "vec:n11",
+       "decision": "NEW_ORIGINAL",
+       "createdAt": "2026-12-01T10:00:00Z",
+       "authorImsUserId": "$u1",
+       "title": "t",
+       "body": "b",
+       "open": true
+      }
+     },
+     "capture": {
+      "issue": "A"
+     }
+    },
+    {
+     "import": {
+      "project": "$PR",
+      "input": {
+       "nativeId": "n11b",
+       "origin": "vec:n11b",
+       "decision": "NEW_ORIGINAL",
+       "createdAt": "2026-12-01T10:00:00Z",
+       "authorImsUserId": "$u1",
+       "title": "t",
+       "body": "b",
+       "open": true
+      }
+     },
+     "capture": {
+      "issue": "B"
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "assignmentAdded",
+        "key": "g1",
+        "userId": "$g1",
+        "at": "2026-12-01T10:01:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "capture": {
+      "assignments": {
+       "0": "AG"
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "assignmentAdded",
+        "key": "g2",
+        "userId": "$g2",
+        "at": "2026-12-01T10:01:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "GropiusUser without READ on the issue's trackables"
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "assignmentAdded",
+        "key": "o",
+        "userId": "$uOther",
+        "at": "2026-12-01T10:01:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "IMSUser of another IMS"
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "assignmentAdded",
+        "key": "x",
+        "userId": "no-such-user",
+        "at": "2026-12-01T10:01:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "unknown user"
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "assignmentAdded",
+        "key": "t",
+        "userId": "$u2",
+        "typeId": "$TB.owner",
+        "at": "2026-12-01T10:01:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "assignment type of another template"
+    },
+    {
+     "apply": {
+      "issue": "$B",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "assignmentRemoved",
+        "assignmentId": "$AG",
+        "at": "2026-12-01T10:02:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "assignment of another issue"
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "assignmentTypeChanged",
+        "assignmentId": "$AG",
+        "typeId": "$T2.epic",
+        "at": "2026-12-01T10:02:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "not an assignment type"
+    }
+   ],
+   "expect": {
+    "$A": {
+     "assignments": {
+      "$AG": {
+       "user": "$g1",
+       "typeId": null
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "assignee-untyped-interplay",
+   "explain": "Untyped assigneeAdded / assigneeRemoved keep their semantics: added only if the user has no assignment active at that time; removal removes the latest assignment of the user active at that time (also a typed one), else skipped.",
+   "steps": [
+    {
+     "import": {
+      "project": "$PR",
+      "input": {
+       "nativeId": "n12",
+       "origin": "vec:n12",
+       "decision": "NEW_ORIGINAL",
+       "createdAt": "2026-12-01T10:00:00Z",
+       "authorImsUserId": "$u1",
+       "title": "t",
+       "body": "b",
+       "open": true
+      }
+     },
+     "capture": {
+      "issue": "A"
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "assignmentAdded",
+        "key": "k",
+        "userId": "$u1",
+        "typeId": "$T1.dev",
+        "at": "2026-12-01T10:05:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "capture": {
+      "assignments": {
+       "0": "A1"
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "assigneeRemoved",
+        "assigneeImsUserId": "$u1",
+        "at": "2026-12-01T10:03:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "expect": {
+      "$A": {
+       "assignments": {
+        "$A1": {
+         "typeId": "$T1.dev"
+        }
+       }
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "assigneeAdded",
+        "assigneeImsUserId": "$u1",
+        "at": "2026-12-01T10:06:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "expect": {
+      "$A": {
+       "assignees": [
+        "$u1"
+       ]
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "assigneeRemoved",
+        "assigneeImsUserId": "$u1",
+        "at": "2026-12-01T10:07:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "$A": {
+     "assignments": {},
+     "assignees": []
+    }
+   }
+  },
+  {
+   "name": "relations",
+   "explain": "relationAdded: outgoing, idempotent per (issue, IMSProject, key); the target must be on the primary / a scope trackable or linked to an IMSProject of the same IMS; never the issue itself; types from the source issue's template. Type changes / removals fold like assignments. Every relation write also bumps the target issue's sequence.",
+   "steps": [
+    {
+     "import": {
+      "project": "$PR",
+      "input": {
+       "nativeId": "n13",
+       "origin": "vec:n13",
+       "decision": "NEW_ORIGINAL",
+       "createdAt": "2026-12-01T10:00:00Z",
+       "authorImsUserId": "$u1",
+       "title": "t",
+       "body": "b",
+       "open": true
+      }
+     },
+     "capture": {
+      "issue": "A"
+     }
+    },
+    {
+     "create": {
+      "trackables": [
+       "$C1"
+      ],
+      "at": "2026-12-01T10:00:00Z",
+      "by": "$g1"
+     },
+     "capture": {
+      "issue": "B"
+     }
+    },
+    {
+     "create": {
+      "trackables": [
+       "$X"
+      ],
+      "at": "2026-12-01T10:00:00Z",
+      "by": "$g1"
+     },
+     "capture": {
+      "issue": "C"
+     }
+    },
+    {
+     "create": {
+      "trackables": [
+       "$Y"
+      ],
+      "at": "2026-12-01T10:00:00Z",
+      "by": "$g1"
+     },
+     "capture": {
+      "issue": "D"
+     }
+    },
+    {
+     "create": {
+      "trackables": [
+       "$X"
+      ],
+      "at": "2026-12-01T10:00:00Z",
+      "by": "$g1"
+     },
+     "capture": {
+      "issue": "E"
+     }
+    },
+    {
+     "link": {
+      "project": "$PR2",
+      "issue": "$C",
+      "nativeId": "77"
+     }
+    },
+    {
+     "link": {
+      "project": "$PR3",
+      "issue": "$D",
+      "nativeId": "88"
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "relationAdded",
+        "key": "r1",
+        "targetIssueId": "$B",
+        "typeId": "$T1.dep",
+        "at": "2026-12-01T10:01:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "capture": {
+      "relations": {
+       "0": "R1"
+      }
+     },
+     "bumps": [
+      "$B"
+     ]
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "relationAdded",
+        "key": "r1",
+        "targetIssueId": "$B",
+        "typeId": "$T1.dep",
+        "at": "2026-12-01T10:01:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "expectCreated": {
+      "relations": {
+       "0": "$R1"
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "relationAdded",
+        "key": "r2",
+        "targetIssueId": "$C",
+        "at": "2026-12-01T10:02:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "capture": {
+      "relations": {
+       "0": "R2"
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "relationAdded",
+        "key": "r3",
+        "targetIssueId": "$D",
+        "at": "2026-12-01T10:02:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "target linked only on another IMS"
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "relationAdded",
+        "key": "r4",
+        "targetIssueId": "$E",
+        "at": "2026-12-01T10:02:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "target neither in scope nor linked"
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "relationAdded",
+        "key": "r5",
+        "targetIssueId": "$A",
+        "at": "2026-12-01T10:02:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "self relation"
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "relationAdded",
+        "key": "r6",
+        "targetIssueId": "$B",
+        "typeId": "$T2.part",
+        "at": "2026-12-01T10:02:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "relation type of another template"
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "relationTypeChanged",
+        "relationId": "$R1",
+        "typeId": null,
+        "at": "2026-12-01T10:03:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "bumps": [
+      "$B"
+     ]
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "relationRemoved",
+        "relationId": "$R2",
+        "at": "2026-12-01T10:04:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "bumps": [
+      "$C"
+     ]
+    },
+    {
+     "apply": {
+      "issue": "$B",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "relationRemoved",
+        "relationId": "$R1",
+        "at": "2026-12-01T10:05:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "relation is not an outgoing relation of B"
+    }
+   ],
+   "expect": {
+    "$A": {
+     "relations": {
+      "$R1": {
+       "target": "$B",
+       "typeId": null,
+       "createdAt": "2026-12-01T10:01:00Z",
+       "provenance": {
+        "kind": "IMPORTED",
+        "projectId": "$PR"
+       },
+       "typeChangedAt": "2026-12-01T10:03:00Z",
+       "typeProvenance": {
+        "kind": "IMPORTED",
+        "projectId": "$PR"
+       }
+      }
+     }
+    },
+    "$B": {
+     "relations": {}
+    }
+   }
+  },
+  {
+   "name": "template-change",
+   "explain": "A template change sets the template and, at the same instant and with its provenance, the given type / state / fields; values not given are kept if they belong to the target template (effective vocabulary incl. inherited), else replaced: type → default-type / first by name, state → stateFor(target, current open), priority → null, fields → null (fields not in the target are dropped), assignment / relation types → untyped.",
+   "steps": [
+    {
+     "create": {
+      "trackables": [
+       "$P"
+      ],
+      "at": "2026-12-01T10:00:00Z",
+      "by": "$g1",
+      "templateId": "$T1",
+      "typeId": "$T1.bug",
+      "stateId": "$T1.doing",
+      "priorityId": "$T1.high",
+      "fields": {
+       "size": "M",
+       "points": 3
+      }
+     },
+     "capture": {
+      "issue": "A"
+     }
+    },
+    {
+     "local": {
+      "issue": "$A",
+      "by": "$g1",
+      "change": {
+       "type": "assignmentAdded",
+       "userId": "$u1",
+       "typeId": "$T1.dev",
+       "at": "2026-12-01T10:01:00Z"
+      }
+     },
+     "capture": "A1"
+    },
+    {
+     "local": {
+      "issue": "$A",
+      "by": "$g1",
+      "change": {
+       "type": "relationAdded",
+       "targetIssueId": "$A2",
+       "typeId": "$T1.dep",
+       "at": "2026-12-01T10:01:00Z"
+      }
+     },
+     "capture": "R1",
+     "before": [
+      {
+       "create": {
+        "trackables": [
+         "$P"
+        ],
+        "at": "2026-12-01T10:00:00Z",
+        "by": "$g1"
+       },
+       "capture": {
+        "issue": "A2"
+       }
+      }
+     ]
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "template",
+        "templateId": "$T2",
+        "typeId": "$T2.epic",
+        "fields": {
+         "goal": "ship"
+        },
+        "nativeId": "sec",
+        "at": "2026-12-01T10:10:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "type",
+        "typeId": "$T1.task",
+        "at": "2026-12-01T10:11:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "type of the old template"
+    }
+   ],
+   "expect": {
+    "$A": {
+     "template": {
+      "value": "$T2",
+      "changedAt": "2026-12-01T10:10:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR",
+       "nativeId": "sec"
+      }
+     },
+     "type": {
+      "value": "$T2.epic",
+      "changedAt": "2026-12-01T10:10:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR",
+       "nativeId": "sec"
+      }
+     },
+     "state": {
+      "value": {
+       "id": "$TB.open",
+       "open": true
+      },
+      "changedAt": "2026-12-01T10:10:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR",
+       "nativeId": "sec"
+      }
+     },
+     "open": {
+      "value": true,
+      "changedAt": "2026-12-01T10:10:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR",
+       "nativeId": "sec"
+      }
+     },
+     "priority": {
+      "value": null,
+      "changedAt": "2026-12-01T10:10:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR",
+       "nativeId": "sec"
+      }
+     },
+     "templatedFields": {
+      "size": {
+       "value": "M",
+       "changedAt": "2026-12-01T10:00:00Z",
+       "provenance": {
+        "kind": "LOCAL"
+       }
+      },
+      "goal": {
+       "value": "ship",
+       "changedAt": "2026-12-01T10:10:00Z",
+       "provenance": {
+        "kind": "IMPORTED",
+        "projectId": "$PR",
+        "nativeId": "sec"
+       }
+      }
+     },
+     "assignments": {
+      "$A1": {
+       "typeId": null,
+       "typeChangedAt": "2026-12-01T10:10:00Z",
+       "typeProvenance": {
+        "kind": "IMPORTED",
+        "projectId": "$PR",
+        "nativeId": "sec"
+       }
+      }
+     },
+     "relations": {
+      "$R1": {
+       "typeId": null,
+       "typeChangedAt": "2026-12-01T10:10:00Z",
+       "typeProvenance": {
+        "kind": "IMPORTED",
+        "projectId": "$PR",
+        "nativeId": "sec"
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "template-change-not-backdated",
+   "explain": "Template changes are never back-dated: one is dropped silently (no error) if any value change of the issue (state, type, priority, field, template, assignment / relation creation or type change) is later, or LOCAL at the same instant. Equal-instant imports apply in insertion order.",
+   "steps": [
+    {
+     "create": {
+      "trackables": [
+       "$P"
+      ],
+      "at": "2026-12-01T10:00:00Z",
+      "by": "$g1",
+      "templateId": "$T1"
+     },
+     "capture": {
+      "issue": "A"
+     }
+    },
+    {
+     "local": {
+      "issue": "$A",
+      "by": "$g1",
+      "change": {
+       "type": "type",
+       "typeId": "$T1.bug",
+       "at": "2026-12-01T10:10:00Z"
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "template",
+        "templateId": "$T2",
+        "at": "2026-12-01T10:05:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "expect": {
+      "$A": {
+       "template": {
+        "value": "$T1",
+        "changedAt": "2026-12-01T10:00:00Z",
+        "provenance": {
+         "kind": "LOCAL"
+        }
+       }
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "template",
+        "templateId": "$T2",
+        "at": "2026-12-01T10:10:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "expect": {
+      "$A": {
+       "template": {
+        "value": "$T1",
+        "changedAt": "2026-12-01T10:00:00Z",
+        "provenance": {
+         "kind": "LOCAL"
+        }
+       }
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "template",
+        "templateId": "$T2",
+        "at": "2026-12-01T10:11:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "expect": {
+      "$A": {
+       "template": {
+        "value": "$T2",
+        "changedAt": "2026-12-01T10:11:00Z",
+        "provenance": {
+         "kind": "IMPORTED",
+         "projectId": "$PR"
+        }
+       },
+       "type": {
+        "value": "$T2.epic",
+        "changedAt": "2026-12-01T10:11:00Z",
+        "provenance": {
+         "kind": "IMPORTED",
+         "projectId": "$PR"
+        }
+       }
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "template",
+        "templateId": "$T1",
+        "at": "2026-12-01T10:11:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "$A": {
+     "template": {
+      "value": "$T1",
+      "changedAt": "2026-12-01T10:11:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR"
+      }
+     },
+     "type": {
+      "value": "$T1.bug",
+      "changedAt": "2026-12-01T10:11:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR"
+      }
+     },
+     "state": {
+      "value": {
+       "id": "$T1.doing",
+       "open": true
+      },
+      "changedAt": "2026-12-01T10:11:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR"
+      }
+     }
+    }
+   }
+  },
+  {
+   "name": "template-change-in-batch",
+   "explain": "Within a batch, changes are applied in timestamp order, input order on ties; ids are validated against the template in force at that point (the target template after a template change). A batch with one invalid change is rejected as a whole.",
+   "steps": [
+    {
+     "create": {
+      "trackables": [
+       "$P"
+      ],
+      "at": "2026-12-01T10:00:00Z",
+      "by": "$g1",
+      "templateId": "$T1"
+     },
+     "capture": {
+      "issue": "A"
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "field",
+        "name": "goal",
+        "value": "y",
+        "at": "2026-12-01T10:05:00Z",
+        "actorImsUserId": "$u1"
+       },
+       {
+        "type": "template",
+        "templateId": "$T2",
+        "at": "2026-12-01T10:05:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "field of the target template before the template change"
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "type",
+        "typeId": "$T1.bug",
+        "at": "2026-12-01T10:04:00Z",
+        "actorImsUserId": "$u1"
+       },
+       {
+        "type": "priority",
+        "priorityId": "$T2.urgent",
+        "at": "2026-12-01T10:04:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     },
+     "error": "batch with one foreign id",
+     "expect": {
+      "$A": {
+       "type": {
+        "value": "$T1.bug",
+        "changedAt": "2026-12-01T10:00:00Z",
+        "provenance": {
+         "kind": "LOCAL"
+        }
+       },
+       "template": {
+        "value": "$T1",
+        "changedAt": "2026-12-01T10:00:00Z",
+        "provenance": {
+         "kind": "LOCAL"
+        }
+       }
+      }
+     }
+    },
+    {
+     "apply": {
+      "issue": "$A",
+      "project": "$PR",
+      "changes": [
+       {
+        "type": "type",
+        "typeId": "$T2.epic",
+        "at": "2026-12-01T10:06:00Z",
+        "actorImsUserId": "$u1"
+       },
+       {
+        "type": "template",
+        "templateId": "$T2",
+        "at": "2026-12-01T10:05:00Z",
+        "actorImsUserId": "$u1"
+       },
+       {
+        "type": "field",
+        "name": "goal",
+        "value": "y",
+        "at": "2026-12-01T10:05:00Z",
+        "actorImsUserId": "$u1"
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "$A": {
+     "template": {
+      "value": "$T2",
+      "changedAt": "2026-12-01T10:05:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR"
+      }
+     },
+     "type": {
+      "value": "$T2.epic",
+      "changedAt": "2026-12-01T10:06:00Z",
+      "provenance": {
+       "kind": "IMPORTED",
+       "projectId": "$PR"
+      }
+     },
+     "templatedFields": {
+      "size": {
+       "value": null,
+       "changedAt": "2026-12-01T10:00:00Z",
+       "provenance": {
+        "kind": "LOCAL"
+       }
+      },
+      "goal": {
+       "value": "y",
+       "changedAt": "2026-12-01T10:05:00Z",
+       "provenance": {
+        "kind": "IMPORTED",
+        "projectId": "$PR"
+       }
+      }
+     }
+    }
+   }
+  }
+ ]
+}
