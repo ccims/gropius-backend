@@ -25,7 +25,7 @@ import java.util.*
 import kotlin.test.*
 
 /**
- * Security fixes of security review 1 (B1 - B7): scoped / admin tokens, schema restriction, template adoption,
+ * Security fixes of security review 1 (B1 - B7): scoped tokens, schema restriction, template adoption,
  * timestamp clamping, limit cap, IMSUser references, policy widening, lastError redaction
  */
 class ApiSyncSecurityTest : ApiSyncTestBase() {
@@ -81,27 +81,15 @@ class ApiSyncSecurityTest : ApiSyncTestBase() {
         assertFailsWith<IllegalArgumentException> { SyncTokenRegistry.parseScopedTokens("GitHub=t") }
         assertFailsWith<IllegalArgumentException> { SyncTokenRegistry.parseScopedTokens("github=") }
         GropiusSyncApiConfigurationProperties(tokens = "github=t1")
-        assertFailsWith<IllegalArgumentException> { GropiusSyncApiConfigurationProperties(adminToken = "a") }
+        assertFailsWith<IllegalArgumentException> { GropiusSyncApiConfigurationProperties() }
         assertFailsWith<IllegalArgumentException> {
-            SyncTokenRegistry(GropiusSyncApiConfigurationProperties(apiToken = "same", adminToken = "same"))
+            SyncTokenRegistry(GropiusSyncApiConfigurationProperties(apiToken = "same", tokens = "github=same"))
         }
-        val registry = SyncTokenRegistry(
-            GropiusSyncApiConfigurationProperties(apiToken = "legacy", adminToken = "admin", tokens = "github=gh")
-        )
+        val registry = SyncTokenRegistry(GropiusSyncApiConfigurationProperties(apiToken = "legacy", tokens = "github=gh"))
         assertTrue(registry.authenticate("legacy")!!.unscoped)
-        assertTrue(registry.authenticate("admin")!!.admin)
         assertEquals(setOf("github"), registry.authenticate("gh")!!.imsTypes)
         assertNull(registry.authenticate(""))
         assertNull(registry.authenticate("gh2"))
-    }
-
-    @Test
-    fun `migration mutations require the admin token`() {
-        val fixture = createFixture()
-        val query = "mutation(${'$'}p: String!) { syncMigrateImsIssues(projectId: ${'$'}p) { createdLinks } }"
-        assertHasErrors(graphqlRaw(query, mapOf("p" to fixture.imsProjectId), TOKEN))
-        assertHasErrors(graphqlRaw(query, mapOf("p" to fixture.imsProjectId), SCOPED_TOKEN))
-        graphql(query, mapOf("p" to fixture.imsProjectId), ADMIN_TOKEN)
     }
 
     @Test

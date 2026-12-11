@@ -12,10 +12,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties
  * @param tokens scoped bearer tokens (`GROPIUS_API_SYNC_TOKENS`), format
  *   `<imsType>[,<imsType>...]=<token>[;<imsType>[,<imsType>...]=<token>...]`, e.g. `github=tok1;gitea,gitlab=tok2`.
  *   A request with a scoped token may only touch IMSs / IMSProjects / issues / links of the listed IMS types.
- *   Tokens must not contain `;` and must differ from [apiToken] and [adminToken], see [SyncTokenRegistry]
- * @param adminToken optional admin bearer token (`GROPIUS_API_SYNC_ADMIN_TOKEN`), required for the migration
- *   mutations (`syncMigrateLegacyIms`, `syncMigrateImsIssues`, `syncImportLegacyLinks`); when unset these are refused.
- *   The admin token is unscoped and may also use all other operations.
+ *   Tokens must not contain `;` and must differ from [apiToken], see [SyncTokenRegistry]
  * @param instanceName human readable name of this Gropius instance (`GROPIUS_API_SYNC_INSTANCE_NAME`)
  * @param backfillSequences if true, issues without a change sequence (created before the sync rework) are stamped on
  *   startup so that the change feed returns them for `afterSequence = 0`
@@ -24,7 +21,6 @@ import org.springframework.boot.context.properties.ConfigurationProperties
 data class GropiusSyncApiConfigurationProperties(
     val apiToken: String? = null,
     val tokens: String? = null,
-    val adminToken: String? = null,
     val instanceName: String = "Gropius",
     val backfillSequences: Boolean = true
 ) {
