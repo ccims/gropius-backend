@@ -10,6 +10,7 @@ import gropius.model.issue.Issue
 import gropius.model.sync.SyncGraph
 import gropius.repository.architecture.IMSProjectRepository
 import gropius.repository.architecture.IMSRepository
+import gropius.service.sync.SyncScopeService
 import graphql.schema.DataFetchingEnvironment
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.reactor.awaitSingleOrNull
@@ -18,10 +19,25 @@ import org.springframework.stereotype.Service
 
 /**
  * An IMSProject of a registered sync IMS type with its IMS and Trackable
+ *
+ * @param trackable the primary Trackable (`SYNCS_TO`)
+ * @param scopeTrackableIds ids of the additional sync scope Trackables (`SYNC_SCOPE`, cohort sync), without the primary
  */
-class ProjectContext(val project: IMSProject, val ims: IMS, val trackable: Trackable, val imsType: String) {
+class ProjectContext(
+    val project: IMSProject,
+    val ims: IMS,
+    val trackable: Trackable,
+    val imsType: String,
+    val scopeTrackableIds: Set<String> = emptySet()
+) {
     /** Id of the IMSProject */
     val projectId: String get() = project.rawId!!
+
+    /** Ids of all Trackables the IMSProject syncs: the primary one and the scope Trackables */
+    val trackableIds: Set<String> get() = scopeTrackableIds + trackable.rawId!!
+
+    /** True if the Trackable is the primary or a scope Trackable of the IMSProject */
+    fun syncs(trackable: Trackable): Boolean = trackable.rawId in trackableIds
 }
 
 /**
@@ -37,12 +53,14 @@ class ProjectContext(val project: IMSProject, val ims: IMS, val trackable: Track
  * @param imsProjectRepository used to load IMSProjects
  * @param imsRepository used to load IMSs
  * @param store used to look up the IMS type registry and links
+ * @param scopeService used to load the sync scope Trackables of IMSProjects
  */
 @Service
 class SyncAccessService(
     private val imsProjectRepository: IMSProjectRepository,
     private val imsRepository: IMSRepository,
-    private val store: SyncStore
+    private val store: SyncStore,
+    private val scopeService: SyncScopeService
 ) {
 
     /**
@@ -103,7 +121,9 @@ class SyncAccessService(
             ?: throw IllegalArgumentException("IMSProject $projectId not found")
         val ims = project.ims().value
         val imsType = imsTypeOf(ims)
-        return ProjectContext(project, ims, project.trackable().value, imsType)
+        return ProjectContext(
+            project, ims, project.trackable().value, imsType, scopeService.scopeTrackableIds(projectId).toSet()
+        )
     }
 
     /**
@@ -133,24 +153,26 @@ class SyncAccessService(
     }
 
     /**
-     * Checks that an issue may be modified via [context]: it must be on the Trackable of the IMSProject, or linked
-     * to the IMSProject.
+     * Checks that an issue may be modified via [context]: it must be on the Trackable or a sync scope Trackable of
+     * the IMSProject, or linked to the IMSProject.
      *
      * @param issue the issue
      * @param context the project
      */
     suspend fun checkIssueInScope(issue: Issue, context: ProjectContext) {
-        if (context.trackable !in issue.trackables() && !store.hasIssueLink(context.projectId, issue.rawId!!)) {
+        if (issue.trackables().none { context.syncs(it) } && !store.hasIssueLink(context.projectId, issue.rawId!!)) {
             throw IllegalArgumentException(
-                "Issue ${issue.rawId} is neither on the Trackable of IMSProject ${context.projectId} nor linked to it"
+                "Issue ${issue.rawId} is neither on the Trackable (or a sync scope Trackable) of IMSProject " +
+                        "${context.projectId} nor linked to it"
             )
         }
     }
 
     /**
      * True if the issue is in scope of the caller: always for unscoped callers, else if the issue is on (or was
-     * removed from) a Trackable that has an IMSProject of an allowed IMS type, or has a link in such an IMSProject
-     * (the same set of issues the change feed of these IMSProjects contains). False if the issue does not exist.
+     * removed from) a Trackable that is the Trackable or a sync scope Trackable of an IMSProject of an allowed IMS
+     * type, or has a link in such an IMSProject (the same set of issues the change feed of these IMSProjects
+     * contains). False if the issue does not exist.
      *
      * @param issueId the issue
      * @return true if in scope
@@ -165,7 +187,7 @@ class SyncAccessService(
             MATCH (i:Issue {id: ${'$'}id})
             RETURN EXISTS {
                 MATCH (r:${SyncGraph.IMS_TYPE})-[:${SyncGraph.IMS_TYPE_TEMPLATE}]->(:IMSTemplate)-[:USED_IN]->(:IMS)
-                      -[:PROJECT]->(p:IMSProject)<-[:SYNCS_TO]-(t:Trackable)
+                      -[:PROJECT]->(p:IMSProject)-[:SYNCS_TO|${IMSProject.SYNC_SCOPE}]-(t:Trackable)
                 WHERE r.imsType IN ${'$'}types AND (
                     (t)-[:ISSUE]->(i)
                     OR EXISTS { (i)-[:TIMELINE]->(:RemovedFromTrackableEvent)-[:REMOVED_FROM]->(t) }

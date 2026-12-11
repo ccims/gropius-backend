@@ -3,6 +3,9 @@ package gropius.apisync.store
 import gropius.apisync.dto.*
 import gropius.model.sync.*
 import gropius.model.sync.SyncGraph
+import gropius.model.architecture.IMSProject
+import gropius.service.sync.SyncActionService
+import gropius.service.sync.SyncReadService
 import kotlinx.coroutines.reactor.awaitSingle
 import org.springframework.data.neo4j.core.ReactiveNeo4jClient
 import org.springframework.stereotype.Component
@@ -52,6 +55,8 @@ data class LinkData(
  *   `-[:SYNC_NOTIFICATION_TARGET]->(:IMSProject|Issue)`.
  * - `(:GropiusSyncInstance {key: 'instance', instanceId})`.
  * - `(:SyncImsType {imsType})-[:SYNC_IMS_TYPE_TEMPLATE]->(:IMSTemplate)`.
+ * - `(:SyncAction {...})-[:SYNC_ACTION_PROJECT]->(:IMSProject)`, managed by core `SyncActionService` (indices here).
+ * - scope: `(:IMSProject)-[:SYNC_SCOPE]->(:Trackable)` (core relation, cohort sync).
  *
  * @param client used to execute Cypher
  * @param objectMapper used to (de)serialize JSON values
@@ -91,7 +96,9 @@ class SyncStore(private val client: ReactiveNeo4jClient, private val objectMappe
             "CREATE CONSTRAINT sync_ims_type_key IF NOT EXISTS FOR (s:${SyncGraph.IMS_TYPE}) REQUIRE s.imsType IS UNIQUE",
             "CREATE INDEX sync_notification_project IF NOT EXISTS FOR (n:${SyncGraph.NOTIFICATION}) ON (n.projectId)",
             "CREATE INDEX sync_notification_issue IF NOT EXISTS FOR (n:${SyncGraph.NOTIFICATION}) ON (n.issueId)",
-            "CREATE CONSTRAINT sync_ims_user_key IF NOT EXISTS FOR (u:IMSUser) REQUIRE u.syncKey IS UNIQUE"
+            "CREATE CONSTRAINT sync_ims_user_key IF NOT EXISTS FOR (u:IMSUser) REQUIRE u.syncKey IS UNIQUE",
+            "CREATE CONSTRAINT sync_action_id IF NOT EXISTS FOR (a:${SyncActionService.LABEL}) REQUIRE a.id IS UNIQUE",
+            "CREATE INDEX sync_action_project_state IF NOT EXISTS FOR (a:${SyncActionService.LABEL}) ON (a.projectId, a.state)"
         )
         for (statement in statements) {
             client.query(statement).run().block()
@@ -175,7 +182,8 @@ class SyncStore(private val client: ReactiveNeo4jClient, private val objectMappe
             MATCH (:${SyncGraph.IMS_TYPE} {imsType: ${'$'}type})-[:${SyncGraph.IMS_TYPE_TEMPLATE}]->(:IMSTemplate)
                   -[:USED_IN]->(ims:IMS)-[:PROJECT]->(p:IMSProject)<-[:SYNCS_TO]-(t:Trackable)
             RETURN DISTINCT p.id AS projectId, ims.id AS imsId, t.id AS trackableId, p.name AS name,
-                   properties(ims) AS imsProps, properties(p) AS projectProps
+                   properties(ims) AS imsProps, properties(p) AS projectProps,
+                   [(p)-[:${IMSProject.SYNC_SCOPE}]->(s:Trackable) WHERE s.id <> t.id | s.id] AS scopeIds
             ORDER BY p.id
             """.trimIndent(), mapOf("type" to imsType)
         ).map {
@@ -187,7 +195,8 @@ class SyncStore(private val client: ReactiveNeo4jClient, private val objectMappe
                 trackableId = it["trackableId"] as String,
                 name = it["name"] as String,
                 imsFields = templatedFields(it["imsProps"] as Map<String, Any?>),
-                projectFields = templatedFields(it["projectProps"] as Map<String, Any?>)
+                projectFields = templatedFields(it["projectProps"] as Map<String, Any?>),
+                scopeTrackableIds = (it["scopeIds"] as List<String>).distinct().sorted()
             )
         }
     }
@@ -237,8 +246,16 @@ class SyncStore(private val client: ReactiveNeo4jClient, private val objectMappe
      * @param value the new value
      * @param expected the expected current value, null = must not exist
      * @return true if set
+     * @throws IllegalArgumentException if [key] is the engine report ([SyncReadService.REPORT_KEY]) and [value] is
+     *   larger than [SyncReadService.REPORT_MAX_BYTES] UTF-8 bytes
      */
     suspend fun setState(projectId: String, key: String, value: String, expected: String?): Boolean {
+        if (key == SyncReadService.REPORT_KEY) {
+            val size = value.toByteArray(Charsets.UTF_8).size
+            require(size <= SyncReadService.REPORT_MAX_BYTES) {
+                "State key ${SyncReadService.REPORT_KEY} is limited to ${SyncReadService.REPORT_MAX_BYTES} bytes (got $size)"
+            }
+        }
         val result = query(
             """
             MERGE (s:${SyncGraph.STATE} {key: ${'$'}key})

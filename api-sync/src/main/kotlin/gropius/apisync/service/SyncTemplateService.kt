@@ -11,6 +11,7 @@ import kotlinx.coroutines.reactor.awaitSingle
 import org.springframework.stereotype.Service
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.ObjectMapper
+import tools.jackson.databind.node.ObjectNode
 
 /**
  * Registration of IMSTemplates for sync IMS types (replaces the template handling of the old sync).
@@ -19,8 +20,9 @@ import tools.jackson.databind.ObjectMapper
  * - a non-deprecated template registered for the type with identical field specs (IMS + 3 sub-templates, compared
  *   as parsed JSON) is reused; templates not registered for the type are never adopted (not even by name), so a
  *   caller cannot take over (and modify) templates used by other IMSs;
- * - else, if one is *compatible* (all its fields exist in the spec with the same schema, and all additional spec
- *   fields are nullable), it is updated in place: the new fields are added and set to `null` on all existing nodes;
+ * - else, if one is *compatible* (all its fields exist in the spec with the same or a widened schema, see [widens],
+ *   and all additional spec fields are nullable), it is updated in place: widened schemas are replaced, the new fields
+ *   are added and set to `null` on all existing nodes (existing values stay valid under a widened schema);
  * - else a new template version (`<name> (v<n>)`) is created; older versions stay registered so existing IMSs keep
  *   working, the result message reports it.
  *
@@ -122,10 +124,15 @@ class SyncTemplateService(
         val added = mutableListOf<String>()
         for ((t, fields) in templates.zip(wanted.parts)) {
             val newFields = fields.filterKeys { it !in t.templateFieldSpecifications }
-            if (newFields.isEmpty()) {
+            val widened = fields.filter { (name, schema) ->
+                t.templateFieldSpecifications[name]?.let { parse(it) != parse(schema) } ?: false
+            }
+            if (newFields.isEmpty() && widened.isEmpty()) {
                 continue
             }
             t.templateFieldSpecifications.putAll(newFields)
+            t.templateFieldSpecifications.putAll(widened)
+            added += widened.keys.map { "$it (widened)" }
             nodeRepository.save(t).awaitSingle()
             for (name in newFields.keys) {
                 added += name
@@ -159,12 +166,91 @@ class SyncTemplateService(
     }
 
     /**
-     * True if [existing] can be updated to [wanted] in place: all existing fields are kept with equal schema
-     * and all added fields are nullable
+     * True if [existing] can be updated to [wanted] in place: all existing fields are kept with an equal or widened
+     * schema ([widens]) and all added fields are nullable
      */
     private fun isCompatible(existing: Map<String, String>, wanted: Map<String, String>): Boolean {
-        return existing.all { (k, v) -> wanted[k]?.let { parse(it) == parse(v) } ?: false } &&
+        return existing.all { (k, v) -> wanted[k]?.let { widens(parse(v), parse(it)) } ?: false } &&
                 wanted.filterKeys { it !in existing }.values.all { parse(it).path("nullable").asBoolean(false) }
+    }
+
+    /**
+     * True if the JTD schema [new] accepts every value [old] accepts, by the following sufficient rule (wp0-contract
+     * D3: lets `sync-policy` move to gropius-sync `SyncPolicy.JTD_SCHEMA_COHORT` in place):
+     * - equal schemas;
+     * - [new] is the empty form (only `metadata` / `nullable` keys: accepts anything);
+     * - otherwise `nullable` must not be removed, and
+     *   - properties form (both have `properties` / `optionalProperties`): no added required property; every old
+     *     required property stays required or becomes optional, every old optional property stays optional, each with
+     *     a widened schema; added optional properties are free; `additionalProperties: true` is kept;
+     *   - any other form: equal apart from `metadata` and an added `nullable`.
+     *
+     * `metadata` (UI hints, e.g. `gropius-type`) may change everywhere; other keywords (`definitions`, ...) must be
+     * equal.
+     */
+    fun widens(old: JsonNode, new: JsonNode): Boolean {
+        if (old == new) {
+            return true
+        }
+        if (!old.isObject || !new.isObject) {
+            return false
+        }
+        if (new.properties().all { (key, _) -> key in EMPTY_FORM_KEYS }) {
+            return true
+        }
+        if (old.path("nullable").asBoolean(false) && !new.path("nullable").asBoolean(false)) {
+            return false
+        }
+        val propertiesForm = { node: JsonNode -> node.has("properties") || node.has("optionalProperties") }
+        if (!propertiesForm(old) || !propertiesForm(new)) {
+            return without(old, PROPERTIES_FORM_KEYS - FORM_KEYWORDS) == without(new, PROPERTIES_FORM_KEYS - FORM_KEYWORDS)
+        }
+        val oldRequired = old.path("properties")
+        val oldOptional = old.path("optionalProperties")
+        val newRequired = new.path("properties")
+        val newOptional = new.path("optionalProperties")
+        for ((name, schema) in newRequired.properties()) {
+            if (!oldRequired.has(name) || !widens(oldRequired.get(name), schema)) {
+                return false
+            }
+        }
+        for ((name, schema) in oldRequired.properties()) {
+            val replacement = newRequired.get(name) ?: newOptional.get(name) ?: return false
+            if (!widens(schema, replacement)) {
+                return false
+            }
+        }
+        for ((name, schema) in oldOptional.properties()) {
+            val replacement = newOptional.get(name) ?: return false
+            if (!widens(schema, replacement)) {
+                return false
+            }
+        }
+        if (old.path("additionalProperties").asBoolean(false) && !new.path("additionalProperties").asBoolean(false)) {
+            return false
+        }
+        return without(old, PROPERTIES_FORM_KEYS) == without(new, PROPERTIES_FORM_KEYS)
+    }
+
+    /**
+     * A copy of the schema object without the given keys
+     */
+    private fun without(schema: JsonNode, keys: Set<String>): JsonNode {
+        val copy = schema.deepCopy() as ObjectNode
+        copy.remove(keys)
+        return copy
+    }
+
+    companion object {
+        /** Keys of the JTD empty form (accepts any value) */
+        private val EMPTY_FORM_KEYS = setOf("metadata", "nullable")
+
+        /** Keys compared by [widens] for the properties form (everything else must be equal) */
+        private val PROPERTIES_FORM_KEYS =
+            setOf("metadata", "nullable", "properties", "optionalProperties", "additionalProperties")
+
+        /** Keys of the properties form itself (not ignored for other forms) */
+        private val FORM_KEYWORDS = setOf("properties", "optionalProperties", "additionalProperties")
     }
 
     /**
