@@ -181,7 +181,8 @@ abstract class ApiSyncTestBase {
      */
     fun ensureTemplates(
         imsType: String, extraUserFields: Map<String, String> = emptyMap(), token: String = TOKEN,
-        name: String = "Template $imsType", allowedProjects: Boolean = true
+        name: String = "Template $imsType", allowedProjects: Boolean = true,
+        extraProjectFields: Map<String, String> = emptyMap()
     ): JsonNode {
         val common = mapOf(
             "default-type" to """{"nullable":true,"type":"string","metadata":{"gropius-node":"IssueType"}}""",
@@ -205,7 +206,7 @@ abstract class ApiSyncTestBase {
                         """"untrustedComments":{"enum":["HOLD","IMPORT"]},"hopLimit":{"type":"int32"},""" +
                         """"maxCopies":{"type":"int32"},"maxCreatesPerCycle":{"type":"int32"},""" +
                         """"echoMatching":{"type":"boolean"}},"additionalProperties":true}"""
-            ) + common,
+            ) + common + extraProjectFields,
             "imsIssueFields" to mapOf(
                 "url" to """{"nullable":true,"type":"string"}""",
                 "id" to """{"type":"string"}""",
