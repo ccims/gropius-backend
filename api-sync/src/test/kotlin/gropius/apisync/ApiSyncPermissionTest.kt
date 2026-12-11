@@ -184,6 +184,30 @@ class ApiSyncPermissionTest : ApiSyncTestBase() {
     }
 
     @Test
+    fun `loosening a brake of the sync policy needs ADMIN on the IMS`() {
+        val fixture = createFixture()
+        val user = createUser("brakes")
+        grantIms(fixture.imsId, user, IMSPermission.SYNC_TRACKABLES)
+        grantProject(fixture.trackableId, user, NodePermission.READ, TrackablePermission.MANAGE_IMS)
+        val imsAdmin = createUser("brakesadmin")
+        grantIms(fixture.imsId, imsAdmin, NodePermission.ADMIN)
+        grantProject(fixture.trackableId, imsAdmin, NodePermission.READ, TrackablePermission.MANAGE_IMS)
+        val policy = SyncFieldGuardService.SYNC_POLICY_FIELD
+        val p = fixture.imsProjectId
+
+        // tighter brakes are allowed
+        updateImsProject(user, p, policy, """{"hopLimit":3,"maxCopies":1,"maxCreatesPerCycle":10}""")
+        // looser ones are refused, naming the key
+        assertRefused("hopLimit") { updateImsProject(user, p, policy, """{"hopLimit":4,"maxCopies":1,"maxCreatesPerCycle":10}""") }
+        assertRefused("maxCopies") { updateImsProject(user, p, policy, """{"hopLimit":3,"maxCopies":5,"maxCreatesPerCycle":10}""") }
+        assertRefused("maxCreatesPerCycle") { updateImsProject(user, p, policy, """{"hopLimit":3,"maxCopies":1}""") }
+        assertRefused("echoMatching") {
+            updateImsProject(user, p, policy, """{"hopLimit":3,"maxCopies":1,"maxCreatesPerCycle":10,"echoMatching":false}""")
+        }
+        updateImsProject(imsAdmin, p, policy, """{"hopLimit":20,"maxCopies":5}""")
+    }
+
+    @Test
     fun `untrustedComments HOLD to IMPORT is a widening`() {
         val g = syncFieldGuardService
         assertTrue(g.isPolicyWidening(null, """{"untrustedComments":"IMPORT"}"""))

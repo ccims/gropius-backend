@@ -60,24 +60,48 @@ class SyncFieldGuardService(
     }
 
     /**
-     * True if the `sync-policy` value [new] is less restrictive than [old] (missing keys and null take the defaults of
-     * gropius-sync `SyncPolicy`): exportPolicy wider (LOCAL_ONLY < ORIGINALS_ONLY < ALL), direction gaining export
-     * (IMPORT_ONLY -> BOTH / EXPORT_ONLY), additional trustedSyncAccounts, forwardImported or editForeignIssues
-     * false -> true, untrustedComments HOLD -> IMPORT (unknown / missing = HOLD).
+     * True if the `sync-policy` value [new] is less restrictive than [old], see [policyWidening]
      *
      * @param old the old JSON value (string as stored), null if not set
      * @param new the new JSON value (string as stored), null if not set
      * @return true if widened
      */
-    fun isPolicyWidening(old: String?, new: String?): Boolean {
+    fun isPolicyWidening(old: String?, new: String?): Boolean = policyWidening(old, new).isNotEmpty()
+
+    /**
+     * The keys in which the `sync-policy` value [new] is less restrictive than [old] (missing keys and null take the
+     * defaults of gropius-sync `SyncPolicy`; same rule as `SyncPolicy.wideningKeys` there). Widening = anything that
+     * lets more data out of Gropius into the IMS project, or more copies into it:
+     * - exportPolicy wider (LOCAL_ONLY < ORIGINALS_ONLY < ALL), direction gaining export (IMPORT_ONLY -> BOTH /
+     *   EXPORT_ONLY), forwardImported or editForeignIssues false -> true, untrustedComments HOLD -> IMPORT (unknown /
+     *   missing = HOLD), additional trustedSyncAccounts, originMode HASHED -> PLAIN;
+     * - a loosened brake: higher hopLimit, maxCopies, maxCreatesPerCycle; lower holdCycles, echoWindowCycles;
+     *   echoMatching or resolveRaces true -> false; identityPreserving false -> true.
+     *
+     * @param old the old JSON value (string as stored), null if not set
+     * @param new the new JSON value (string as stored), null if not set
+     * @return the widened keys, empty if the policy is the same or narrower
+     */
+    fun policyWidening(old: String?, new: String?): List<String> {
         val before = policy(old)
         val after = policy(new)
-        return after.exportRank > before.exportRank ||
-                (after.exports && !before.exports) ||
-                !before.trustedSyncAccounts.containsAll(after.trustedSyncAccounts) ||
-                (after.forwardImported && !before.forwardImported) ||
-                (after.editForeignIssues && !before.editForeignIssues) ||
-                (after.importUntrustedComments && !before.importUntrustedComments)
+        return buildList {
+            if (after.exportRank > before.exportRank) add("exportPolicy")
+            if (after.exports && !before.exports) add("direction")
+            if (after.forwardImported && !before.forwardImported) add("forwardImported")
+            if (after.editForeignIssues && !before.editForeignIssues) add("editForeignIssues")
+            if (after.importUntrustedComments && !before.importUntrustedComments) add("untrustedComments")
+            if (!before.trustedSyncAccounts.containsAll(after.trustedSyncAccounts)) add("trustedSyncAccounts")
+            if (after.plainOrigins && !before.plainOrigins) add("originMode")
+            if (after.hopLimit > before.hopLimit) add("hopLimit")
+            if (after.maxCopies > before.maxCopies) add("maxCopies")
+            if (after.maxCreatesPerCycle > before.maxCreatesPerCycle) add("maxCreatesPerCycle")
+            if (after.holdCycles < before.holdCycles) add("holdCycles")
+            if (after.echoWindowCycles < before.echoWindowCycles) add("echoWindowCycles")
+            if (!after.echoMatching && before.echoMatching) add("echoMatching")
+            if (!after.resolveRaces && before.resolveRaces) add("resolveRaces")
+            if (after.identityPreserving && !before.identityPreserving) add("identityPreserving")
+        }
     }
 
     /**
@@ -150,16 +174,28 @@ class SyncFieldGuardService(
         val trustedSyncAccounts: Set<String>,
         val forwardImported: Boolean,
         val editForeignIssues: Boolean,
-        val importUntrustedComments: Boolean
+        val importUntrustedComments: Boolean,
+        val plainOrigins: Boolean,
+        val hopLimit: Int,
+        val maxCopies: Int,
+        val maxCreatesPerCycle: Int,
+        val holdCycles: Int,
+        val echoWindowCycles: Int,
+        val echoMatching: Boolean,
+        val resolveRaces: Boolean,
+        val identityPreserving: Boolean
     )
 
     /**
-     * Parses a policy like gropius-sync (lenient: invalid values take the default)
+     * Parses a policy (lenient per key: invalid values take the default; the JTD schema of the field rejects them on
+     * save, and gropius-sync refuses to sync a project whose stored policy has an invalid key)
      */
     private fun policy(value: String?): Policy {
         val node = parse(value)?.let { if (it.isString) parse(it.asString()) else it }?.takeIf { it.isObject }
         fun text(name: String) = node?.get(name)?.takeIf { it.isString }?.asString()?.uppercase()
         fun bool(name: String, default: Boolean) = node?.get(name)?.takeIf { it.isBoolean }?.asBoolean() ?: default
+        fun int(name: String, default: Int) =
+            node?.get(name)?.takeIf { it.isIntegralNumber && it.canConvertToInt() }?.asInt() ?: default
         val exportRank = EXPORT_POLICY_RANK[text("exportPolicy")] ?: EXPORT_POLICY_RANK.getValue(DEFAULT_EXPORT_POLICY)
         val direction = text("direction")?.takeIf { it in DIRECTIONS } ?: DEFAULT_DIRECTION
         val trusted = node?.get("trustedSyncAccounts")?.takeIf { it.isArray }
@@ -171,7 +207,16 @@ class SyncFieldGuardService(
             trustedSyncAccounts = trusted,
             forwardImported = bool("forwardImported", true),
             editForeignIssues = bool("editForeignIssues", false),
-            importUntrustedComments = text("untrustedComments") == "IMPORT"
+            importUntrustedComments = text("untrustedComments") == "IMPORT",
+            plainOrigins = text("originMode") != "HASHED",
+            hopLimit = int("hopLimit", 6),
+            maxCopies = int("maxCopies", 2),
+            maxCreatesPerCycle = int("maxCreatesPerCycle", 50),
+            holdCycles = int("holdCycles", 2),
+            echoWindowCycles = int("echoWindowCycles", 5),
+            echoMatching = bool("echoMatching", true),
+            resolveRaces = bool("resolveRaces", true),
+            identityPreserving = bool("identityPreserving", true)
         )
     }
 
