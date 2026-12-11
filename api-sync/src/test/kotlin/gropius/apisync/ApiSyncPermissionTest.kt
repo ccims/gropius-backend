@@ -335,4 +335,252 @@ class ApiSyncPermissionTest : ApiSyncTestBase() {
         grantProject(fixture.trackableId, user, NodePermission.READ, TrackablePermission.MANAGE_IMS)
         createImsProject(user, fixture, "anyone/anything")
     }
+
+    // ------------------------------------------------------------------ cohort sync (WP1b), design §3.7
+
+    @Autowired
+    lateinit var syncScopeService: gropius.service.sync.SyncScopeService
+
+    @Autowired
+    lateinit var syncActionService: gropius.service.sync.SyncActionService
+
+    @Autowired
+    lateinit var syncCatalogService: gropius.service.sync.SyncCatalogService
+
+    private fun addToScope(user: GropiusAuthorizationContext, fixture: Fixture, trackableId: String) = inTransaction {
+        syncScopeService.addTrackableToSyncScope(
+            user, gropius.dto.input.sync.AddTrackableToSyncScopeInput(id(fixture.imsProjectId), id(trackableId))
+        )
+    }
+
+    private fun removeFromScope(user: GropiusAuthorizationContext, fixture: Fixture, trackableId: String) = inTransaction {
+        syncScopeService.removeTrackableFromSyncScope(
+            user, gropius.dto.input.sync.RemoveTrackableFromSyncScopeInput(id(fixture.imsProjectId), id(trackableId))
+        )
+    }
+
+    private fun scope(fixture: Fixture) = runBlocking { syncScopeService.scopeTrackableIds(fixture.imsProjectId) }
+
+    private fun imsProject(fixture: Fixture) = runBlocking {
+        nodeRepository.findById(fixture.imsProjectId).awaitSingle() as IMSProject
+    }
+
+    @Test
+    fun `policy widening equals the sync-core vectors`() {
+        val vectors = objectMapper.readTree(
+            javaClass.getResourceAsStream("/cohort-sync/policy-widening-vectors.json")!!.readAllBytes()
+        ).path("vectors")
+        assertTrue(vectors.size() >= 47)
+        for (vector in vectors.items()) {
+            val old = objectMapper.writeValueAsString(vector.path("old"))
+            val new = objectMapper.writeValueAsString(vector.path("new"))
+            val expected = vector.path("widened").items().map { it.asString() }
+            assertEquals(expected, syncFieldGuardService.policyWidening(old, new), "$old -> $new")
+        }
+        // fail closed for values only the cohort JTD (empty form for editForeignIssues) lets through
+        assertEquals(listOf("editForeignIssues"), syncFieldGuardService.policyWidening(null, """{"editForeignIssues":"NONE"}"""))
+        assertEquals(emptyList<String>(), syncFieldGuardService.policyWidening("""{"editForeignIssues":7}""", "{}"))
+        assertEquals(listOf("mode"), syncFieldGuardService.policyWidening("""{"mode":"bogus"}""", """{"mode":"LIVE"}"""))
+        assertEquals(listOf("mode"), syncFieldGuardService.policyWidening("""{"mode":"PAUSED"}""", """{"mode":"bogus"}"""))
+    }
+
+    @Test
+    fun `cohort policy keys widen only with ADMIN on the IMS`() {
+        val fixture = createFixture(imsType = "cohortpolicy")
+        // the IMSProject template of this type gets the cohort sync-policy schema (gropius-sync JTD_SCHEMA_COHORT,
+        // shortened): editForeignIssues in the JTD empty form
+        inTransaction {
+            val project = nodeRepository.findById(fixture.imsProjectId).awaitSingle() as IMSProject
+            val template = project.template().value
+            template.templateFieldSpecifications[SyncFieldGuardService.SYNC_POLICY_FIELD] =
+                """{"nullable":true,"optionalProperties":{"exportPolicy":{"enum":["ALL","ORIGINALS_ONLY","LOCAL_ONLY"]},""" +
+                        """"editForeignIssues":{"metadata":{"values":[false,true,"FIELDS","ALL"]}},""" +
+                        """"mode":{"enum":["LIVE","DRY_RUN","PAUSED"]},"maxWritesPerCycle":{"type":"int32"},""" +
+                        """"foreignCommentEdits":{"enum":["IGNORE","CORRECTION_NOTE"]}}}"""
+            nodeRepository.save(template).awaitSingle()
+        }
+        val user = createUser("cohort")
+        grantIms(fixture.imsId, user, IMSPermission.SYNC_TRACKABLES)
+        grantProject(fixture.trackableId, user, NodePermission.READ, TrackablePermission.MANAGE_IMS)
+        val imsAdmin = createUser("cohortadmin")
+        grantIms(fixture.imsId, imsAdmin, NodePermission.ADMIN)
+        grantProject(fixture.trackableId, imsAdmin, NodePermission.READ, TrackablePermission.MANAGE_IMS)
+        val policy = SyncFieldGuardService.SYNC_POLICY_FIELD
+        val p = fixture.imsProjectId
+        val dryRun = """{"mode":"DRY_RUN","maxWritesPerCycle":10}"""
+        updateImsProject(user, p, policy, dryRun)
+        updateImsProject(user, p, policy, """{"mode":"PAUSED","maxWritesPerCycle":5}""")
+        assertRefused("mode") { updateImsProject(user, p, policy, """{"mode":"LIVE","maxWritesPerCycle":5}""") }
+        assertRefused("maxWritesPerCycle") { updateImsProject(user, p, policy, """{"mode":"PAUSED","maxWritesPerCycle":6}""") }
+        assertRefused("editForeignIssues") {
+            updateImsProject(user, p, policy, """{"mode":"PAUSED","maxWritesPerCycle":5,"editForeignIssues":"ALL"}""")
+        }
+        assertRefused("foreignCommentEdits") {
+            updateImsProject(user, p, policy, """{"mode":"PAUSED","maxWritesPerCycle":5,"foreignCommentEdits":"CORRECTION_NOTE"}""")
+        }
+        updateImsProject(
+            imsAdmin, p, policy,
+            """{"mode":"LIVE","maxWritesPerCycle":5,"editForeignIssues":"ALL","foreignCommentEdits":"CORRECTION_NOTE"}"""
+        )
+        // narrowing again is fine; the sync-mapping field is an ordinary field (no template field in this fixture)
+        updateImsProject(user, p, policy, """{"mode":"DRY_RUN","maxWritesPerCycle":5,"editForeignIssues":true}""")
+    }
+
+    @Test
+    fun `sync scope changes need MANAGE_IMS on the IMSProject and MANAGE_IMS and EXPORT_ISSUES on the trackable`() {
+        val fixture = createFixture()
+        val component = createComponent(fixture.projectId)
+        val manager = createUser("scopemanager")
+        grantProject(fixture.trackableId, manager, NodePermission.READ, TrackablePermission.MANAGE_IMS)
+        val noExport = createUser("noexport")
+        grantProject(fixture.trackableId, noExport, NodePermission.READ, TrackablePermission.MANAGE_IMS)
+        grantComponent(component, noExport, NodePermission.READ, TrackablePermission.MANAGE_IMS)
+        val full = createUser("scopefull")
+        grantProject(fixture.trackableId, full, NodePermission.READ, TrackablePermission.MANAGE_IMS)
+        grantComponent(component, full, NodePermission.READ, TrackablePermission.MANAGE_IMS, TrackablePermission.EXPORT_ISSUES)
+        val componentOnly = createUser("componentonly")
+        grantComponent(
+            component, componentOnly, NodePermission.READ, TrackablePermission.MANAGE_IMS, TrackablePermission.EXPORT_ISSUES
+        )
+        val reader = createUser("scopereader")
+        grantProject(fixture.trackableId, reader, NodePermission.READ)
+        grantComponent(component, reader, NodePermission.READ)
+
+        assertRefused("MANAGE_IMS on the added Trackable") { addToScope(manager, fixture, component) }
+        assertRefused("EXPORT_ISSUES on the added Trackable") { addToScope(noExport, fixture, component) }
+        assertRefused("MANAGE_IMS on the Trackable of the IMSProject") { addToScope(componentOnly, fixture, component) }
+        assertRefused("own Trackable") { addToScope(full, fixture, fixture.trackableId) }
+        assertEquals(emptyList<String>(), scope(fixture))
+        addToScope(full, fixture, component)
+        addToScope(full, fixture, component)
+        assertEquals(listOf(component), scope(fixture))
+
+        assertRefused("remove the Trackable from the sync scope") { removeFromScope(reader, fixture, component) }
+        removeFromScope(componentOnly, fixture, component)
+        assertEquals(emptyList<String>(), scope(fixture))
+        addToScope(full, fixture, component)
+        removeFromScope(manager, fixture, component)
+        assertEquals(emptyList<String>(), scope(fixture))
+        // removing what is not in scope does nothing
+        removeFromScope(manager, fixture, component)
+    }
+
+    @Test
+    fun `scope candidates and the catalog are filtered by permissions`() {
+        val fixture = createFixture()
+        val candidateA = createComponent(fixture.projectId, "a")
+        val candidateB = createComponent(fixture.projectId, "b")
+        // a scope trackable outside the Project: READ on the Project does not grant READ on it
+        val foreign = createComponent(null, "foreign")
+        addToScope(fixture.admin, fixture, foreign)
+        val reader = createUser("catreader")
+        grantProject(fixture.trackableId, reader, NodePermission.READ)
+        val manager = createUser("catmanager")
+        grantProject(fixture.trackableId, manager, NodePermission.READ, TrackablePermission.MANAGE_IMS)
+        val outsider = createUser("catoutsider")
+
+        // components of the Project are readable with READ on the Project
+        assertEquals(listOf(candidateA, candidateB), inTransaction {
+            syncScopeService.scopeCandidates(fixture.imsProjectId, reader).map { it.rawId }
+        })
+        assertEquals(emptyList<String?>(), inTransaction {
+            syncScopeService.scopeCandidates(fixture.imsProjectId, outsider).map { it.rawId }
+        })
+
+        assertNull(inTransaction { syncCatalogService.catalogFor(imsProject(fixture), reader) })
+        val catalog = inTransaction { syncCatalogService.catalogFor(imsProject(fixture), manager) }!!
+        assertEquals(listOf(fixture.trackableId), catalog.trackables.map { it.id })
+        assertEquals(listOf(candidateA, candidateB), catalog.scopeCandidates.map { it.id })
+        val full = runBlocking { syncCatalogService.catalog(fixture.imsProjectId) }
+        assertEquals(full.revision, catalog.revision)
+        assertEquals(listOf(fixture.trackableId, foreign), full.trackables.map { it.id })
+        grantComponent(foreign, manager, NodePermission.READ)
+        val readable = inTransaction { syncCatalogService.catalogFor(imsProject(fixture), manager) }!!
+        assertEquals(listOf(fixture.trackableId, foreign), readable.trackables.map { it.id })
+    }
+
+    @Test
+    fun `sync actions need MANAGE_IMS on the Trackable of the IMSProject`() {
+        val fixture = createFixture()
+        val issueId = importIssue(fixture, "act1")
+        val foreign = createFixture()
+        val foreignIssue = importIssue(foreign, "act2")
+        val reader = createUser("actreader")
+        grantProject(fixture.trackableId, reader, NodePermission.READ)
+        val manager = createUser("actmanager")
+        grantProject(fixture.trackableId, manager, NodePermission.READ, TrackablePermission.MANAGE_IMS)
+        grantProject(foreign.trackableId, manager, NodePermission.READ)
+        fun request(user: GropiusAuthorizationContext, kind: String, issue: String?, args: Any? = null) = inTransaction {
+            syncActionService.request(
+                user, gropius.dto.input.sync.RequestSyncActionInput(id(fixture.imsProjectId), kind, issue?.let { id(it) }, args)
+            )
+        }
+        fun actions(user: GropiusAuthorizationContext) = inTransaction {
+            syncActionService.actions(imsProject(fixture), true, 50, user).map { it.id }
+        }
+        fun cancel(user: GropiusAuthorizationContext, actionId: String) = inTransaction {
+            syncActionService.cancel(user, gropius.dto.input.sync.CancelSyncActionInput(actionId))
+        }
+
+        assertRefused("manage sync actions") { request(reader, "RESYNC", issueId) }
+        val action = request(manager, "RESYNC", issueId, json("""{"x":1}"""))
+        assertEquals("PENDING", action.state.name)
+        assertEquals(emptyList<String>(), actions(reader))
+        assertEquals(listOf(action.id), actions(manager))
+        assertRefused("neither on the Trackable") { request(manager, "DETACH", foreignIssue) }
+        assertRefused("kind") { request(manager, "", null) }
+        assertRefused("kind") { request(manager, "K".repeat(65), null) }
+        request(manager, "K".repeat(64), null)
+        assertRefused("JSON object") { request(manager, "REFRESH", null, json("[1]")) }
+        assertRefused("16384") { request(manager, "REFRESH", null, json("""{"x":"${"y".repeat(16400)}"}""")) }
+
+        assertRefused("manage sync actions") { cancel(reader, action.id) }
+        assertEquals("CANCELLED", cancel(manager, action.id).state.name)
+        assertRefused("not PENDING") { cancel(manager, action.id) }
+    }
+
+    @Test
+    fun `the sync report is redacted without MANAGE_IMS`() {
+        val fixture = createFixture()
+        val report = """{"schema":1,"generatedAt":"2026-12-11T00:00:00Z","cycle":3,""" +
+                """"summary":{"mode":"DRY_RUN","mappingPresent":true,"mappingValid":true,""" +
+                """"budget":{"maxWritesPerCycle":200,"used":0,"deferred":0},"counts":{}},""" +
+                """"held":{"issues":[{"issueId":"secret"}]},"plan":{"exports":[]}}"""
+        runBlocking { syncStore.setState(fixture.imsProjectId, "report", report, null) }
+        val reader = createUser("repreader")
+        grantProject(fixture.trackableId, reader, NodePermission.READ)
+        val manager = createUser("repmanager")
+        grantProject(fixture.trackableId, manager, NodePermission.READ, TrackablePermission.MANAGE_IMS)
+        fun read(user: GropiusAuthorizationContext) = inTransaction { syncReadService.report(imsProject(fixture), user) }
+
+        val redacted = read(reader)!!
+        assertEquals(listOf("schema", "generatedAt", "cycle", "summary"), redacted.propertyNames().toList())
+        assertEquals("DRY_RUN", redacted.path("summary").path("mode").asString())
+        assertEquals(objectMapper.readTree(report), read(manager))
+        // no report / not an object: null
+        val other = createFixture()
+        assertNull(inTransaction {
+            syncReadService.report(nodeRepository.findById(other.imsProjectId).awaitSingle() as IMSProject, manager)
+        })
+        runBlocking { syncStore.setState(other.imsProjectId, "report", "[1]", null) }
+        assertNull(inTransaction {
+            syncReadService.report(nodeRepository.findById(other.imsProjectId).awaitSingle() as IMSProject, null)
+        })
+    }
+
+    @Test
+    fun `issues on scope trackables are in scope of a scoped token`() {
+        val fixture = createFixture(imsType = "scopedims", token = SCOPED_TOKEN)
+        val component = createComponent(fixture.projectId)
+        val issue = importIssue(fixture, "tok1")
+        moveIssue(issue, component)
+        unlinkIssue(issue)
+        val snapshot = "query(${'$'}id: String!) { syncIssueSnapshot(issueId: ${'$'}id) { id } }"
+        assertHasErrors(graphqlRaw(snapshot, mapOf("id" to issue), SCOPED_TOKEN))
+        addToScope(fixture.admin, fixture, component)
+        assertEquals(issue, graphql(snapshot, mapOf("id" to issue), SCOPED_TOKEN).path("syncIssueSnapshot").path("id").asString())
+        // a token of other IMS types still cannot see it
+        assertHasErrors(graphqlRaw(snapshot, mapOf("id" to issue), OTHER_TOKEN))
+    }
 }
+

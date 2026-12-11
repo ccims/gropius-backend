@@ -1,0 +1,454 @@
+{
+ "description": "Widening vectors for sync-policy (gropius-sync SyncPolicy.wideningKeys == gropius-backend SyncFieldGuardService.policyWidening). 'widened' lists the keys in rule order; an empty list = same or narrower. old/new are the stored JSON values ({} = all defaults). Copy into the backend test (WP1b) unchanged.",
+ "vectors": [
+  {
+   "old": {},
+   "new": {},
+   "widened": []
+  },
+  {
+   "old": {},
+   "new": {
+    "exportPolicy": "ALL"
+   },
+   "widened": [
+    "exportPolicy"
+   ]
+  },
+  {
+   "old": {},
+   "new": {
+    "exportPolicy": "LOCAL_ONLY"
+   },
+   "widened": []
+  },
+  {
+   "old": {
+    "direction": "IMPORT_ONLY"
+   },
+   "new": {
+    "direction": "EXPORT_ONLY"
+   },
+   "widened": [
+    "direction"
+   ]
+  },
+  {
+   "old": {
+    "direction": "EXPORT_ONLY"
+   },
+   "new": {
+    "direction": "BOTH"
+   },
+   "widened": []
+  },
+  {
+   "old": {
+    "forwardImported": false
+   },
+   "new": {},
+   "widened": [
+    "forwardImported"
+   ]
+  },
+  {
+   "old": {},
+   "new": {
+    "editForeignIssues": true
+   },
+   "widened": [
+    "editForeignIssues"
+   ]
+  },
+  {
+   "old": {},
+   "new": {
+    "untrustedComments": "IMPORT"
+   },
+   "widened": [
+    "untrustedComments"
+   ]
+  },
+  {
+   "old": {
+    "trustedSyncAccounts": [
+     "a"
+    ]
+   },
+   "new": {
+    "trustedSyncAccounts": [
+     "a",
+     "b"
+    ]
+   },
+   "widened": [
+    "trustedSyncAccounts"
+   ]
+  },
+  {
+   "old": {
+    "trustedSyncAccounts": [
+     "a",
+     "b"
+    ]
+   },
+   "new": {
+    "trustedSyncAccounts": [
+     "b"
+    ]
+   },
+   "widened": []
+  },
+  {
+   "old": {
+    "originMode": "HASHED"
+   },
+   "new": {},
+   "widened": [
+    "originMode"
+   ]
+  },
+  {
+   "old": {},
+   "new": {
+    "originMode": "HASHED"
+   },
+   "widened": []
+  },
+  {
+   "old": {},
+   "new": {
+    "hopLimit": 7
+   },
+   "widened": [
+    "hopLimit"
+   ]
+  },
+  {
+   "old": {},
+   "new": {
+    "maxCopies": 3
+   },
+   "widened": [
+    "maxCopies"
+   ]
+  },
+  {
+   "old": {},
+   "new": {
+    "maxCreatesPerCycle": 51
+   },
+   "widened": [
+    "maxCreatesPerCycle"
+   ]
+  },
+  {
+   "old": {},
+   "new": {
+    "holdCycles": 1
+   },
+   "widened": [
+    "holdCycles"
+   ]
+  },
+  {
+   "old": {},
+   "new": {
+    "echoWindowCycles": 4
+   },
+   "widened": [
+    "echoWindowCycles"
+   ]
+  },
+  {
+   "old": {},
+   "new": {
+    "echoMatching": false
+   },
+   "widened": [
+    "echoMatching"
+   ]
+  },
+  {
+   "old": {},
+   "new": {
+    "resolveRaces": false
+   },
+   "widened": [
+    "resolveRaces"
+   ]
+  },
+  {
+   "old": {
+    "identityPreserving": false
+   },
+   "new": {},
+   "widened": [
+    "identityPreserving"
+   ]
+  },
+  {
+   "old": {},
+   "new": {
+    "hopLimit": 2,
+    "maxCopies": 1,
+    "maxCreatesPerCycle": 5,
+    "holdCycles": 4,
+    "echoWindowCycles": 9,
+    "identityPreserving": false,
+    "forwardImported": false
+   },
+   "widened": []
+  },
+  {
+   "old": {
+    "hopLimit": 2,
+    "maxCopies": 1
+   },
+   "new": {},
+   "widened": [
+    "hopLimit",
+    "maxCopies"
+   ]
+  },
+  {
+   "old": {
+    "mode": "DRY_RUN"
+   },
+   "new": {},
+   "widened": [
+    "mode"
+   ]
+  },
+  {
+   "old": {
+    "mode": "DRY_RUN"
+   },
+   "new": {
+    "mode": "LIVE"
+   },
+   "widened": [
+    "mode"
+   ]
+  },
+  {
+   "old": {
+    "mode": "PAUSED"
+   },
+   "new": {
+    "mode": "live"
+   },
+   "widened": [
+    "mode"
+   ]
+  },
+  {
+   "old": {
+    "mode": "PAUSED"
+   },
+   "new": {
+    "mode": "DRY_RUN"
+   },
+   "widened": []
+  },
+  {
+   "old": {
+    "mode": "DRY_RUN"
+   },
+   "new": {
+    "mode": "PAUSED"
+   },
+   "widened": []
+  },
+  {
+   "old": {},
+   "new": {
+    "mode": "DRY_RUN"
+   },
+   "widened": []
+  },
+  {
+   "old": {},
+   "new": {
+    "mode": "PAUSED"
+   },
+   "widened": []
+  },
+  {
+   "old": {},
+   "new": {
+    "maxWritesPerCycle": 201
+   },
+   "widened": [
+    "maxWritesPerCycle"
+   ]
+  },
+  {
+   "old": {},
+   "new": {
+    "maxWritesPerCycle": 200
+   },
+   "widened": []
+  },
+  {
+   "old": {},
+   "new": {
+    "maxWritesPerCycle": 0
+   },
+   "widened": []
+  },
+  {
+   "old": {
+    "maxWritesPerCycle": 10
+   },
+   "new": {
+    "maxWritesPerCycle": 100
+   },
+   "widened": [
+    "maxWritesPerCycle"
+   ]
+  },
+  {
+   "old": {},
+   "new": {
+    "editForeignIssues": "FIELDS"
+   },
+   "widened": [
+    "editForeignIssues"
+   ]
+  },
+  {
+   "old": {},
+   "new": {
+    "editForeignIssues": "ALL"
+   },
+   "widened": [
+    "editForeignIssues"
+   ]
+  },
+  {
+   "old": {
+    "editForeignIssues": false
+   },
+   "new": {
+    "editForeignIssues": "all"
+   },
+   "widened": [
+    "editForeignIssues"
+   ]
+  },
+  {
+   "old": {
+    "editForeignIssues": true
+   },
+   "new": {
+    "editForeignIssues": "ALL"
+   },
+   "widened": [
+    "editForeignIssues"
+   ]
+  },
+  {
+   "old": {
+    "editForeignIssues": "FIELDS"
+   },
+   "new": {
+    "editForeignIssues": "ALL"
+   },
+   "widened": [
+    "editForeignIssues"
+   ]
+  },
+  {
+   "old": {
+    "editForeignIssues": true
+   },
+   "new": {
+    "editForeignIssues": "FIELDS"
+   },
+   "widened": []
+  },
+  {
+   "old": {
+    "editForeignIssues": "FIELDS"
+   },
+   "new": {
+    "editForeignIssues": true
+   },
+   "widened": []
+  },
+  {
+   "old": {
+    "editForeignIssues": "ALL"
+   },
+   "new": {
+    "editForeignIssues": true
+   },
+   "widened": []
+  },
+  {
+   "old": {
+    "editForeignIssues": "ALL"
+   },
+   "new": {},
+   "widened": []
+  },
+  {
+   "old": {},
+   "new": {
+    "foreignCommentEdits": "CORRECTION_NOTE"
+   },
+   "widened": [
+    "foreignCommentEdits"
+   ]
+  },
+  {
+   "old": {
+    "foreignCommentEdits": "CORRECTION_NOTE"
+   },
+   "new": {
+    "foreignCommentEdits": "IGNORE"
+   },
+   "widened": []
+  },
+  {
+   "old": {
+    "foreignCommentEdits": "CORRECTION_NOTE"
+   },
+   "new": {},
+   "widened": []
+  },
+  {
+   "old": {
+    "mode": "DRY_RUN"
+   },
+   "new": {
+    "mode": "DRY_RUN",
+    "editForeignIssues": "ALL",
+    "foreignCommentEdits": "CORRECTION_NOTE",
+    "maxWritesPerCycle": 100
+   },
+   "widened": [
+    "editForeignIssues",
+    "foreignCommentEdits"
+   ]
+  },
+  {
+   "old": {
+    "mode": "DRY_RUN",
+    "editForeignIssues": "ALL",
+    "foreignCommentEdits": "CORRECTION_NOTE",
+    "maxWritesPerCycle": 100
+   },
+   "new": {
+    "mode": "LIVE",
+    "editForeignIssues": "ALL",
+    "foreignCommentEdits": "CORRECTION_NOTE",
+    "maxWritesPerCycle": 100
+   },
+   "widened": [
+    "mode"
+   ]
+  }
+ ]
+}
