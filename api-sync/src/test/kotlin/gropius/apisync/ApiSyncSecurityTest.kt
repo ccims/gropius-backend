@@ -284,6 +284,45 @@ class ApiSyncSecurityTest : ApiSyncTestBase() {
         assertTrue(g.isPolicyWidening("{}", """{"editForeignIssues":true}"""))
     }
 
+    /**
+     * Same cases as gropius-sync `PolicyTest.wideningKeys` (`SyncPolicy.wideningKeys`): the engine's export catch-up
+     * treats a higher hopLimit / maxCopies as widening, so api-public must too; loosening any brake needs ADMIN on the IMS
+     */
+    @Test
+    fun `policy widening matches the engine`() {
+        fun w(old: String, new: String) = syncFieldGuardService.policyWidening(old, new)
+        assertEquals(emptyList(), w("{}", "{}"))
+        assertEquals(listOf("exportPolicy"), w("{}", """{"exportPolicy":"ALL"}"""))
+        assertEquals(emptyList(), w("{}", """{"exportPolicy":"LOCAL_ONLY"}"""))
+        assertEquals(listOf("direction"), w("""{"direction":"IMPORT_ONLY"}""", """{"direction":"EXPORT_ONLY"}"""))
+        assertEquals(emptyList(), w("""{"direction":"EXPORT_ONLY"}""", """{"direction":"BOTH"}"""))
+        assertEquals(listOf("forwardImported"), w("""{"forwardImported":false}""", "{}"))
+        assertEquals(listOf("editForeignIssues"), w("{}", """{"editForeignIssues":true}"""))
+        assertEquals(listOf("untrustedComments"), w("{}", """{"untrustedComments":"IMPORT"}"""))
+        assertEquals(listOf("trustedSyncAccounts"), w("""{"trustedSyncAccounts":["a"]}""", """{"trustedSyncAccounts":["a","b"]}"""))
+        assertEquals(emptyList(), w("""{"trustedSyncAccounts":["a","b"]}""", """{"trustedSyncAccounts":["b"]}"""))
+        assertEquals(listOf("originMode"), w("""{"originMode":"HASHED"}""", "{}"))
+        assertEquals(emptyList(), w("{}", """{"originMode":"HASHED"}"""))
+        assertEquals(listOf("hopLimit"), w("{}", """{"hopLimit":7}"""))
+        assertEquals(listOf("maxCopies"), w("{}", """{"maxCopies":3}"""))
+        assertEquals(listOf("maxCreatesPerCycle"), w("{}", """{"maxCreatesPerCycle":51}"""))
+        assertEquals(listOf("holdCycles"), w("{}", """{"holdCycles":1}"""))
+        assertEquals(listOf("echoWindowCycles"), w("{}", """{"echoWindowCycles":4}"""))
+        assertEquals(listOf("echoMatching"), w("{}", """{"echoMatching":false}"""))
+        assertEquals(listOf("resolveRaces"), w("{}", """{"resolveRaces":false}"""))
+        assertEquals(listOf("identityPreserving"), w("""{"identityPreserving":false}""", "{}"))
+        assertEquals(
+            emptyList(),
+            w(
+                "{}",
+                """{"hopLimit":2,"maxCopies":1,"maxCreatesPerCycle":5,"holdCycles":4,"echoWindowCycles":9,"identityPreserving":false,"forwardImported":false}"""
+            )
+        )
+        assertEquals(listOf("hopLimit", "maxCopies"), w("""{"hopLimit":2,"maxCopies":1}""", "{}"))
+        // a new IMSProject is compared with the defaults
+        assertEquals(listOf("hopLimit"), w("null", """{"hopLimit":100}"""))
+    }
+
     @Test
     fun `lastError is only shown with MANAGE_IMS`() {
         val fixture = createFixture()

@@ -202,7 +202,9 @@ abstract class ApiSyncTestBase {
             "imsProjectFields" to mapOf(
                 "project" to """{"type":"string"}""",
                 "sync-policy" to """{"nullable":true,"optionalProperties":{"exportPolicy":{"enum":["ALL","ORIGINALS_ONLY","LOCAL_ONLY"]},""" +
-                        """"untrustedComments":{"enum":["HOLD","IMPORT"]}},"additionalProperties":true}"""
+                        """"untrustedComments":{"enum":["HOLD","IMPORT"]},"hopLimit":{"type":"int32"},""" +
+                        """"maxCopies":{"type":"int32"},"maxCreatesPerCycle":{"type":"int32"},""" +
+                        """"echoMatching":{"type":"boolean"}},"additionalProperties":true}"""
             ) + common,
             "imsIssueFields" to mapOf(
                 "url" to """{"nullable":true,"type":"string"}""",

@@ -126,7 +126,7 @@ class IMSProjectService(
     }
 
     /**
-     * Widening the sync policy of an IMSProject (see [SyncFieldGuardService.isPolicyWidening]) requires ADMIN on the
+     * Widening the sync policy of an IMSProject (see [SyncFieldGuardService.policyWidening]) requires ADMIN on the
      * IMS; keeping or tightening it only needs the permissions of the create / update mutation.
      *
      * @param ims the IMS of the IMSProject
@@ -137,10 +137,11 @@ class IMSProjectService(
     private suspend fun checkSyncPolicyWidening(
         ims: IMS, old: String?, new: String?, authorizationContext: GropiusAuthorizationContext
     ) {
-        if (syncFieldGuardService.isPolicyWidening(old, new)) {
+        val widened = syncFieldGuardService.policyWidening(old, new)
+        if (widened.isNotEmpty()) {
             checkPermission(
                 ims, Permission(NodePermission.ADMIN, authorizationContext),
-                "widen the sync policy of the IMSProject (requires ADMIN on the IMS)"
+                "widen the sync policy of the IMSProject: ${widened.joinToString(", ")} (requires ADMIN on the IMS)"
             )
         }
     }
