@@ -380,9 +380,9 @@ class ApiSyncFoldExtendedTest : ApiSyncTestBase() {
         )
         assertTrue(allImported(issueId, p))
 
-        // an older template change is dropped (never back-dated), so is an equally old one
+        // an older template change is dropped (never back-dated: any later value change blocks it)
         apply(issueId, p, change("template", at(5), alice, "templateId" to v["A"]))
-        apply(issueId, p, change("template", at(10), alice, "templateId" to v["A"]).let { it + ("nativeId" to "other") })
+        apply(issueId, p, change("template", at(9), alice, "templateId" to v["A"]).let { it + ("nativeId" to "other") })
         assertEquals(v["B"], snapshot(issueId).path("template").path("value").asString())
         // LOCAL wins ties: make the template change LOCAL, an imported one at the same instant is dropped
         runBlocking {
@@ -400,7 +400,7 @@ class ApiSyncFoldExtendedTest : ApiSyncTestBase() {
         apply(issueId, p, change("type", at(5), alice, "typeId" to v["A/type/Task"]))
         assertEquals(v["B/type/Story"], snapshot(issueId).path("type").path("value").asString())
 
-        // a later change the target template does not allow blocks an older template change
+        // a later value change blocks an older template change
         apply(issueId, p, change("type", at(30), alice, "typeId" to v["B/type/Story"]))
         apply(issueId, p, change("template", at(20), alice, "templateId" to v["A"]))
         assertEquals(v["B"], snapshot(issueId).path("template").path("value").asString())
@@ -512,11 +512,14 @@ class ApiSyncFoldExtendedTest : ApiSyncTestBase() {
         assertRejected(issueId, p, change("assignmentRemoved", at(6), alice, "assignmentId" to foreignAssignment), message = "not part of Issue")
         assertRejected(issueId, p, change("assignmentTypeChanged", at(6), alice, "assignmentId" to foreignAssignment), message = "not part of Issue")
 
-        // removal; a removed assignment's key may be used again
+        // removal; a replay of the key never resurrects the removed assignment, re-adding needs a new key
         apply(issueId, p, change("assignmentRemoved", at(7), alice, "assignmentId" to assignmentId))
         apply(issueId, p, change("assignmentRemoved", at(8), alice, "assignmentId" to assignmentId))
         assertFalse(snapshot(issueId).path("assignments").list().any { it.path("id").asString() == assignmentId })
-        val again = apply(issueId, p, change("assignmentAdded", at(9), alice, "key" to "a-1", "userId" to bob))
+        val replayed = apply(issueId, p, change("assignmentAdded", at(9), alice, "key" to "a-1", "userId" to bob))
+        assertEquals(assignmentId, replayed.path("createdAssignments")[0].path("id").asString())
+        assertFalse(snapshot(issueId).path("assignments").list().any { it.path("id").asString() == assignmentId })
+        val again = apply(issueId, p, change("assignmentAdded", at(9), alice, "key" to "a-1b", "userId" to bob))
         assertNotEquals(assignmentId, again.path("createdAssignments")[0].path("id").asString())
         assertTrue(allImported(issueId, p))
     }
@@ -573,6 +576,7 @@ class ApiSyncFoldExtendedTest : ApiSyncTestBase() {
         // targets: out of scope (neither on a scope trackable nor linked on this IMS), foreign relation ids
         assertRejected(a, p, change("relationAdded", at(6), alice, "key" to "r-3", "targetIssueId" to d), message = "nor linked on its IMS")
         assertRejected(a, p, change("relationAdded", at(6), alice, "key" to "r-3", "targetIssueId" to "nope"), message = "not found")
+        assertRejected(a, p, change("relationAdded", at(6), alice, "key" to "r-3", "targetIssueId" to a), message = "itself")
         assertRejected(b, p, change("relationRemoved", at(6), alice, "relationId" to ab), message = "not an outgoing relation")
 
         // removal updates both ends
