@@ -159,6 +159,8 @@ class Schema(
             Form.VALUES
         } else if (this.discriminator != null) {
             Form.DISCRIMINATOR
+        } else if (this.mapping == null) {
+            Form.EMPTY
         } else {
             throw IllegalStateException("invalid form")
         }
@@ -169,6 +171,7 @@ class Schema(
          * Allowed combinations of JSON Typedef keywords.
          */
         private val VALID_FORMS = listOf(
+            emptySet(),
             setOf(SchemaField.REF),
             setOf(SchemaField.TYPE),
             setOf(SchemaField.ENUM),
