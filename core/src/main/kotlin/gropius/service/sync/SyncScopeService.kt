@@ -186,31 +186,6 @@ class SyncScopeService(
         }
     }
 
-    /**
-     * Replaces the sync scope of an IMSProject without permission checks (admin path of the migration, api-sync
-     * `syncMigrateScope`, WP1c). Unknown ids and the IMSProject's own Trackable are ignored.
-     *
-     * @param projectId the IMSProject
-     * @param trackableIds the new scope
-     * @return the ids of the new scope, sorted
-     */
-    suspend fun replaceScope(projectId: String, trackableIds: Collection<String>): List<String> {
-        val before = scopeTrackableIds(projectId).toSet()
-        query(
-            """
-            MATCH (p:IMSProject {id: ${'$'}id})
-            OPTIONAL MATCH (p)-[r:${IMSProject.SYNC_SCOPE}]->(old:Trackable) WHERE NOT old.id IN ${'$'}ids
-            DELETE r
-            WITH DISTINCT p
-            MATCH (t:Trackable) WHERE t.id IN ${'$'}ids AND NOT (t)-[:SYNCS_TO]->(p)
-            MERGE (p)-[:${IMSProject.SYNC_SCOPE}]->(t)
-            """.trimIndent(), mapOf("id" to projectId, "ids" to trackableIds.distinct())
-        )
-        val after = scopeTrackableIds(projectId)
-        touchIssues((after - before) + (before - after.toSet()))
-        return after
-    }
-
     private suspend fun query(cypher: String, params: Map<String, Any?>): List<Map<String, Any?>> {
         var spec: ReactiveNeo4jClient.RunnableSpec = neo4jClient.query(cypher)
         for ((name, value) in params) {

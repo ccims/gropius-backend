@@ -7,6 +7,7 @@ import gropius.apisync.dto.*
 import gropius.model.sync.*
 import gropius.apisync.service.SyncAccessService
 import gropius.apisync.service.SyncIssueService
+import gropius.apisync.service.SyncMigrationService
 import gropius.apisync.service.SyncTemplateService
 import gropius.apisync.service.SyncUserService
 import gropius.apisync.store.SyncStore
@@ -19,7 +20,7 @@ import org.springframework.transaction.annotation.Transactional
  * Mutations of api-sync (all prefixed with `sync`), each in its own transaction.
  * See `GropiusSyncApi` in sync-core for the semantics.
  * Every operation runs with the request's [gropius.apisync.SyncPrincipal] (scope checks in [SyncAccessService]);
- * the migration mutations (admin token) are in [SyncMigrationMutations].
+ * the migration mutations require the admin token.
  */
 @Component
 @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -28,7 +29,8 @@ class SyncMutations(
     private val access: SyncAccessService,
     private val issues: SyncIssueService,
     private val templates: SyncTemplateService,
-    private val users: SyncUserService
+    private val users: SyncUserService,
+    private val migration: SyncMigrationService
 ) : Mutation {
 
     @GraphQLDescription(
@@ -133,5 +135,41 @@ class SyncMutations(
         access.project(projectId)
         issueId?.let { access.checkIssueInCallerScope(it) }
         store.resolveNotifications(projectId, issueId, code)
+    }
+
+    @GraphQLDescription(
+        """Admin (requires the admin token): migrates an IMS of the old sync (sync-github / sync-jira) to the new sync.
+        Switches the IMS, its IMSProjects, IMSUsers and IMSIssues to the templates registered for imsType (default:
+        the newest registered IMSTemplate), mapping the templated fields, then creates ACTIVE issue links from the
+        IMSIssues (owned=false, TRUSTED, empty base). Idempotent.
+        """
+    )
+    suspend fun syncMigrateLegacyIms(
+        imsId: String, imsType: String, templateId: String?, dfe: DataFetchingEnvironment
+    ): SyncMigrationResult = access.withPrincipal(dfe) {
+        access.requireAdmin("syncMigrateLegacyIms")
+        migration.migrateLegacyIms(imsId, imsType, templateId)
+    }
+
+    @GraphQLDescription(
+        "Admin (requires the admin token): creates ACTIVE issue links from the IMSIssues of an IMSProject. Idempotent."
+    )
+    suspend fun syncMigrateImsIssues(projectId: String, dfe: DataFetchingEnvironment): SyncMigrationResult =
+        access.withPrincipal(dfe) {
+            access.requireAdmin("syncMigrateImsIssues")
+            migration.migrateImsIssues(projectId)
+        }
+
+    @GraphQLDescription(
+        """Admin (requires the admin token): creates ACTIVE issue (and comment) links from a mapping exported from
+        the old sync (e.g. the MongoDB IssueConversionInformation / TimelineItemConversionInformation of
+        sync-github). Idempotent.
+        """
+    )
+    suspend fun syncImportLegacyLinks(
+        projectId: String, links: List<SyncLegacyLinkInput>, dfe: DataFetchingEnvironment
+    ): SyncMigrationResult = access.withPrincipal(dfe) {
+        access.requireAdmin("syncImportLegacyLinks")
+        migration.importLegacyLinks(projectId, links)
     }
 }
