@@ -52,7 +52,6 @@ import kotlin.test.fail
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties = [
         "gropius.api.sync.api-token=test-token",
-        "gropius.api.sync.admin-token=test-admin-token",
         "gropius.api.sync.tokens=scopedims=test-scoped-token;otherims, thirdims = test-other-token",
         "gropius.api.sync.instance-name=test-instance",
         "gropius.core.create-indices-on-startup=true",
@@ -181,8 +180,7 @@ abstract class ApiSyncTestBase {
      */
     fun ensureTemplates(
         imsType: String, extraUserFields: Map<String, String> = emptyMap(), token: String = TOKEN,
-        name: String = "Template $imsType", allowedProjects: Boolean = true,
-        extraProjectFields: Map<String, String> = emptyMap()
+        name: String = "Template $imsType", allowedProjects: Boolean = true
     ): JsonNode {
         val common = mapOf(
             "default-type" to """{"nullable":true,"type":"string","metadata":{"gropius-node":"IssueType"}}""",
@@ -206,7 +204,7 @@ abstract class ApiSyncTestBase {
                         """"untrustedComments":{"enum":["HOLD","IMPORT"]},"hopLimit":{"type":"int32"},""" +
                         """"maxCopies":{"type":"int32"},"maxCreatesPerCycle":{"type":"int32"},""" +
                         """"echoMatching":{"type":"boolean"}},"additionalProperties":true}"""
-            ) + common + extraProjectFields,
+            ) + common,
             "imsIssueFields" to mapOf(
                 "url" to """{"nullable":true,"type":"string"}""",
                 "id" to """{"type":"string"}""",
@@ -280,9 +278,6 @@ abstract class ApiSyncTestBase {
 
     companion object {
         const val TOKEN = "test-token"
-
-        /** Admin token (migration mutations) */
-        const val ADMIN_TOKEN = "test-admin-token"
 
         /** Token scoped to the IMS type `scopedims` */
         const val SCOPED_TOKEN = "test-scoped-token"

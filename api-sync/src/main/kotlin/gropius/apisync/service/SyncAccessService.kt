@@ -85,19 +85,6 @@ class SyncAccessService(
         currentCoroutineContext()[SyncPrincipal] ?: throw IllegalStateException("Request is not authenticated")
 
     /**
-     * Checks that the caller is the admin token
-     *
-     * @param operation name of the operation for the error message
-     */
-    suspend fun requireAdmin(operation: String) {
-        if (!principal().admin) {
-            throw IllegalArgumentException(
-                "$operation requires the api-sync admin token (GROPIUS_API_SYNC_ADMIN_TOKEN; refused if not configured)"
-            )
-        }
-    }
-
-    /**
      * Checks that the caller may touch IMSs of [imsType]
      *
      * @param imsType the IMS type

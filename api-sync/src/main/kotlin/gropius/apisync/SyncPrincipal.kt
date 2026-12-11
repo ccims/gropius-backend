@@ -11,10 +11,9 @@ import kotlin.coroutines.CoroutineContext
  * the coroutine context (see `SyncAccessService.withPrincipal`).
  *
  * @param name name for logs / error messages (never the token)
- * @param imsTypes the IMS types the caller may touch, null = all (legacy token, admin token)
- * @param admin true for the admin token (migration mutations)
+ * @param imsTypes the IMS types the caller may touch, null = all (legacy token)
  */
-class SyncPrincipal(val name: String, val imsTypes: Set<String>?, val admin: Boolean) :
+class SyncPrincipal(val name: String, val imsTypes: Set<String>?) :
     AbstractCoroutineContextElement(SyncPrincipal) {
 
     /** Key in the coroutine context */
@@ -33,7 +32,7 @@ class SyncPrincipal(val name: String, val imsTypes: Set<String>?, val admin: Boo
 
 /**
  * The configured bearer tokens of api-sync (legacy [GropiusSyncApiConfigurationProperties.apiToken], scoped
- * [GropiusSyncApiConfigurationProperties.tokens], [GropiusSyncApiConfigurationProperties.adminToken]).
+ * [GropiusSyncApiConfigurationProperties.tokens]).
  * Refuses to start on malformed or ambiguous configuration.
  *
  * @param properties the api-sync configuration
@@ -53,25 +52,20 @@ class SyncTokenRegistry(properties: GropiusSyncApiConfigurationProperties) {
     init {
         val entries = mutableListOf<Entry>()
         properties.apiToken?.trim()?.takeIf { it.isNotEmpty() }?.let {
-            entries += Entry(it.toByteArray(), SyncPrincipal("legacy-token", null, false))
+            entries += Entry(it.toByteArray(), SyncPrincipal("legacy-token", null))
             logger.warn(
                 "api-sync: GROPIUS_API_SYNC_API_TOKEN is an unscoped token (all IMS types). Configure one scoped " +
                         "token per sync service with GROPIUS_API_SYNC_TOKENS (e.g. github=<token>;gitlab=<token>) " +
                         "and remove GROPIUS_API_SYNC_API_TOKEN."
             )
         }
-        properties.adminToken?.trim()?.takeIf { it.isNotEmpty() }?.let {
-            entries += Entry(it.toByteArray(), SyncPrincipal("admin-token", null, true))
-        }
         for ((token, types) in parseScopedTokens(properties.tokens)) {
-            entries += Entry(token.toByteArray(), SyncPrincipal("token[${types.sorted().joinToString(",")}]", types, false))
+            entries += Entry(token.toByteArray(), SyncPrincipal("token[${types.sorted().joinToString(",")}]", types))
         }
         val distinct = entries.map { String(it.token) }.toSet()
         require(distinct.size == entries.size) {
-            "api-sync: GROPIUS_API_SYNC_API_TOKEN, GROPIUS_API_SYNC_ADMIN_TOKEN and the tokens of " +
-                    "GROPIUS_API_SYNC_TOKENS must be pairwise different"
+            "api-sync: GROPIUS_API_SYNC_API_TOKEN and the tokens of GROPIUS_API_SYNC_TOKENS must be pairwise different"
         }
-        require(entries.any { !it.principal.admin }) { "api-sync requires a non-admin API token" }
         this.entries = entries
     }
 

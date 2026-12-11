@@ -18,8 +18,7 @@ import org.springframework.transaction.annotation.Transactional
 /**
  * Mutations of api-sync (all prefixed with `sync`), each in its own transaction.
  * See `GropiusSyncApi` in sync-core for the semantics.
- * Every operation runs with the request's [gropius.apisync.SyncPrincipal] (scope checks in [SyncAccessService]);
- * the migration mutations (admin token) are in [SyncMigrationMutations].
+ * Every operation runs with the request's [gropius.apisync.SyncPrincipal] (scope checks in [SyncAccessService]).
  */
 @Component
 @Transactional(propagation = Propagation.REQUIRES_NEW)
