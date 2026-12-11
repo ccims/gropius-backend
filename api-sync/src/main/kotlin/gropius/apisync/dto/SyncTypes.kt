@@ -126,7 +126,9 @@ class SyncGropiusActor(
     val displayName: String?,
     val imsId: String?,
     val nativeUserId: String?,
-    val isBot: Boolean
+    val isBot: Boolean,
+    @GraphQLDescription("For IMS users: name of the IMS the user belongs to (the tracker named in attribution lines)")
+    val imsName: String? = null
 )
 
 @GraphQLDescription("Current value of a String field with its last change")

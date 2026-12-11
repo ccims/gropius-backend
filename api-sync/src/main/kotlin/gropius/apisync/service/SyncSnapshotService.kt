@@ -259,7 +259,8 @@ class SyncSnapshotService(private val store: SyncStore, private val access: Sync
             displayName = actor["displayName"] as String?,
             imsId = actor["imsId"] as String?,
             nativeUserId = (actor["nativeId"] as String?)?.takeIf { it != SyncUserService.GHOST_ID },
-            isBot = actor["isBot"] as Boolean? ?: false
+            isBot = actor["isBot"] as Boolean? ?: false,
+            imsName = actor["imsName"] as String?
         )
     }
 
@@ -288,6 +289,7 @@ class SyncSnapshotService(private val store: SyncStore, private val access: Sync
          */
         fun actor(v: String) = """CASE WHEN $v IS NULL THEN null ELSE {id: $v.id, username: $v.username,
             displayName: $v.displayName, ims: $v:IMSUser, gropius: $v:GropiusUser,
-            imsId: head([(im:IMS)-[:USER]->($v) | im.id]), nativeId: $v.syncNativeId, isBot: $v.syncIsBot} END"""
+            imsId: head([(im:IMS)-[:USER]->($v) | im.id]), imsName: head([(im:IMS)-[:USER]->($v) | im.name]),
+            nativeId: $v.syncNativeId, isBot: $v.syncIsBot} END"""
     }
 }
