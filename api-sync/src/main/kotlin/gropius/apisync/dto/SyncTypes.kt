@@ -91,7 +91,11 @@ class SyncImportIssueResult(
     @GraphQLDescription("Comment ids created for commentAdded changes, by index of the change in the input")
     val createdComments: List<SyncIndexedId>,
     @GraphQLDescription("True if the issue already existed (idempotent replay)")
-    val existed: Boolean
+    val existed: Boolean,
+    @GraphQLDescription("Assignment ids created (or already existing with the key) for assignmentAdded changes, by change index")
+    val createdAssignments: List<SyncIndexedId> = emptyList(),
+    @GraphQLDescription("IssueRelation ids created (or already existing with the key) for relationAdded changes, by change index")
+    val createdRelations: List<SyncIndexedId> = emptyList()
 )
 
 @GraphQLDescription("Result of syncApplyChanges")
@@ -99,7 +103,11 @@ class SyncApplyChangesResult(
     @GraphQLDescription("Comment ids created (or already linked) for commentAdded changes, by index of the change")
     val createdComments: List<SyncIndexedId>,
     @GraphQLDescription("Change sequence of the issue after the changes")
-    val sequence: Long
+    val sequence: Long,
+    @GraphQLDescription("Assignment ids created (or already existing with the key) for assignmentAdded changes, by change index")
+    val createdAssignments: List<SyncIndexedId> = emptyList(),
+    @GraphQLDescription("IssueRelation ids created (or already existing with the key) for relationAdded changes, by change index")
+    val createdRelations: List<SyncIndexedId> = emptyList()
 )
 
 @GraphQLDescription("An issue changed after the requested sequence")
@@ -194,7 +202,97 @@ class SyncIssueSnapshot(
     val publishedTo: List<String>,
     val trackableIds: List<String>,
     val sequence: Long,
-    val deleted: Boolean
+    val deleted: Boolean,
+    @GraphQLDescription("IssueTemplate id (cohort sync; always set by this api-sync)")
+    val template: SyncFieldStateString? = null,
+    @GraphQLDescription("IssueType id")
+    val type: SyncFieldStateString? = null,
+    @GraphQLDescription("Exact IssueState")
+    val state: SyncFieldStateIssueState? = null,
+    @GraphQLDescription("IssuePriority id, value null = no priority")
+    val priority: SyncFieldStateNullableString? = null,
+    @GraphQLDescription("Templated fields of the issue's template, one entry per field (value null = unset)")
+    val templatedFields: List<SyncFieldStateTemplatedField>? = null,
+    @GraphQLDescription("All current trackables of the issue (same set as trackableIds) with the provenance of joining")
+    val trackables: List<SyncTrackableState>? = null,
+    @GraphQLDescription("Active (typed) assignments")
+    val assignments: List<SyncAssignmentState>? = null,
+    @GraphQLDescription("Active outgoing relations")
+    val relations: List<SyncRelationState>? = null
+)
+
+@GraphQLDescription("An IssueState with its open flag")
+class SyncIssueStateRef(val id: String, val open: Boolean)
+
+@GraphQLDescription("A templated field value (value null = unset)")
+class SyncTemplatedFieldValue(
+    val name: String,
+    @GraphQLType("JSON")
+    val value: JsonNode?
+)
+
+@GraphQLDescription("Current exact state with its last change")
+class SyncFieldStateIssueState(
+    val value: SyncIssueStateRef,
+    val changedAt: OffsetDateTime,
+    val provenance: SyncProvenance,
+    val actor: SyncGropiusActor?
+)
+
+@GraphQLDescription("Current value of a nullable String field (e.g. a node id) with its last change")
+class SyncFieldStateNullableString(
+    val value: String?,
+    val changedAt: OffsetDateTime,
+    val provenance: SyncProvenance,
+    val actor: SyncGropiusActor?
+)
+
+@GraphQLDescription("Current value of a templated field with its last change")
+class SyncFieldStateTemplatedField(
+    val value: SyncTemplatedFieldValue,
+    val changedAt: OffsetDateTime,
+    val provenance: SyncProvenance,
+    val actor: SyncGropiusActor?
+)
+
+@GraphQLDescription("A trackable the issue is on")
+class SyncTrackableState(
+    val trackableId: String,
+    @GraphQLDescription("When the issue joined (its creation for the initial trackables)")
+    val addedAt: OffsetDateTime,
+    @GraphQLDescription("Provenance of joining (of the issue's creation for the initial trackables)")
+    val provenance: SyncProvenance
+)
+
+@GraphQLDescription("An active (typed) assignment")
+class SyncAssignmentState(
+    @GraphQLDescription("Assignment id")
+    val id: String,
+    @GraphQLDescription("The assigned user")
+    val actor: SyncGropiusActor,
+    @GraphQLDescription("AssignmentType id, null = untyped")
+    val typeId: String?,
+    val assignedAt: OffsetDateTime,
+    val provenance: SyncProvenance,
+    @GraphQLDescription("Latest type change, null if never changed")
+    val typeChangedAt: OffsetDateTime?,
+    @GraphQLDescription("Provenance of the latest type change, null if never changed (then provenance applies)")
+    val typeProvenance: SyncProvenance?
+)
+
+@GraphQLDescription("An active outgoing IssueRelation")
+class SyncRelationState(
+    @GraphQLDescription("IssueRelation id")
+    val id: String,
+    val targetIssueId: String,
+    @GraphQLDescription("Origin (family identity) of the target issue")
+    val targetOrigin: String?,
+    @GraphQLDescription("IssueRelationType id, null = untyped")
+    val typeId: String?,
+    val createdAt: OffsetDateTime,
+    val provenance: SyncProvenance,
+    val typeChangedAt: OffsetDateTime?,
+    val typeProvenance: SyncProvenance?
 )
 
 @GraphQLDescription("A native IMS account")

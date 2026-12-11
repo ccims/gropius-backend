@@ -57,7 +57,37 @@ class SyncLinkInput(
 
 @GraphQLDescription("Type of an incoming change (same names as the serial names of IncomingChange in sync-core)")
 enum class SyncIncomingChangeType {
-    title, body, state, labelAdded, labelRemoved, assigneeAdded, assigneeRemoved, commentAdded, commentEdited, commentDeleted
+    title, body, state, labelAdded, labelRemoved, assigneeAdded, assigneeRemoved, commentAdded, commentEdited, commentDeleted,
+
+    // cohort sync (fold scope extension)
+    @GraphQLDescription(
+        "templateId (+ typeId, stateId, fields): template change with type/state/fields of the target template; never back-dated"
+    )
+    template,
+    @GraphQLDescription("typeId (IssueType)")
+    type,
+    @GraphQLDescription("stateId (exact IssueState)")
+    issueState,
+    @GraphQLDescription("priorityId (null = remove the priority)")
+    priority,
+    @GraphQLDescription("name + value: templated field (JSON null clears)")
+    field,
+    @GraphQLDescription("trackableId (primary or scope trackable of the IMSProject)")
+    trackableAdded,
+    @GraphQLDescription("trackableId (primary or scope trackable); the issue must keep at least one trackable")
+    trackableRemoved,
+    @GraphQLDescription("key + userId (+ typeId = AssignmentType); idempotent per (issue, IMSProject, key)")
+    assignmentAdded,
+    @GraphQLDescription("assignmentId + typeId (null = untyped)")
+    assignmentTypeChanged,
+    @GraphQLDescription("assignmentId")
+    assignmentRemoved,
+    @GraphQLDescription("key + targetIssueId (+ typeId = IssueRelationType); outgoing; idempotent per (issue, IMSProject, key)")
+    relationAdded,
+    @GraphQLDescription("relationId + typeId (null = untyped)")
+    relationTypeChanged,
+    @GraphQLDescription("relationId")
+    relationRemoved
 }
 
 @GraphQLDescription("Link data for a comment created by a commentAdded change")
@@ -81,6 +111,11 @@ class SyncCommentLinkInput(
     title: title; body: body; state: open; labelAdded: name, color, description; labelRemoved: name;
     assigneeAdded / assigneeRemoved: assigneeImsUserId; commentAdded: body, origin, link;
     commentEdited: commentId, body; commentDeleted: commentId.
+    Cohort sync: template: templateId, typeId, stateId, fields; type: typeId; issueState: stateId; priority: priorityId;
+    field: name, value; trackableAdded / trackableRemoved: trackableId; assignmentAdded: key, userId, typeId;
+    assignmentTypeChanged: assignmentId, typeId; assignmentRemoved: assignmentId; relationAdded: key, targetIssueId,
+    typeId; relationTypeChanged: relationId, typeId; relationRemoved: relationId. `typeId` is an IssueType,
+    AssignmentType or IssueRelationType id depending on `type`.
     """
 )
 class SyncIncomingChangeInput(
@@ -102,7 +137,25 @@ class SyncIncomingChangeInput(
     val assigneeImsUserId: String?,
     val origin: String?,
     val link: SyncCommentLinkInput?,
-    val commentId: String?
+    val commentId: String?,
+    val templateId: String? = null,
+    val typeId: String? = null,
+    val stateId: String? = null,
+    val priorityId: String? = null,
+    @GraphQLDescription("template: templated field values of the target template (field name -> value)")
+    @GraphQLType("JSON")
+    val fields: Any? = null,
+    @GraphQLDescription("field: the new value (JSON null clears)")
+    @GraphQLType("JSON")
+    val value: Any? = null,
+    val trackableId: String? = null,
+    @GraphQLDescription("assignmentAdded / relationAdded: idempotency key chosen by the sync service (unique per issue and IMSProject)")
+    val key: String? = null,
+    @GraphQLDescription("assignmentAdded: IMSUser of this IMS, or GropiusUser with READ on one of the issue's trackables")
+    val userId: String? = null,
+    val assignmentId: String? = null,
+    val targetIssueId: String? = null,
+    val relationId: String? = null
 )
 
 @GraphQLDescription("A native issue to import with its history")
@@ -127,7 +180,20 @@ class SyncImportIssueInput(
     @GraphQLType("JSON")
     val base: Any?,
     @GraphQLType("JSON")
-    val meta: Any?
+    val meta: Any?,
+    @GraphQLDescription("Trackables to create the issue on (primary and / or scope trackables); null = the primary trackable")
+    val trackableIds: List<String>? = null,
+    @GraphQLDescription("IssueTemplate; null = default-template / fallback")
+    val templateId: String? = null,
+    @GraphQLDescription("IssueType of the template; null = default-type / first type")
+    val typeId: String? = null,
+    @GraphQLDescription("Exact IssueState of the template; null = derived from open. Must agree with open")
+    val stateId: String? = null,
+    @GraphQLDescription("IssuePriority of the template; null = no priority")
+    val priorityId: String? = null,
+    @GraphQLDescription("Templated field values (field name -> value); missing fields are null")
+    @GraphQLType("JSON")
+    val fields: Any? = null
 )
 
 @GraphQLDescription("A native IMS account")
