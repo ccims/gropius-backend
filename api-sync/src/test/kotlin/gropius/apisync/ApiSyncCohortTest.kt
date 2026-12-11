@@ -366,7 +366,8 @@ class ApiSyncCohortTest : ApiSyncTestBase() {
     fun `syncInstance advertises cohort-v1 only when switched on`() {
         val features = graphql("{ syncInstance { instanceId features } }").path("syncInstance").path("features")
         assertEquals(ApiSyncFeatures.features, features.items().map { it.asString() })
-        assertFalse(ApiSyncFeatures.COHORT_V1_ENABLED, "cohort-v1 stays off until WP1a and WP1b are merged")
+        assertTrue(ApiSyncFeatures.COHORT_V1_ENABLED, "cohort-v1 is on since WP1a and WP1b are merged")
+        assertEquals(listOf(ApiSyncFeatures.COHORT_V1), ApiSyncFeatures.features)
     }
 
     @Test

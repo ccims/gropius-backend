@@ -7,6 +7,7 @@ import gropius.model.architecture.IMSProject
 import gropius.model.sync.SyncGraph
 import gropius.model.sync.SyncProvenance
 import org.springframework.stereotype.Service
+import tools.jackson.databind.ObjectMapper
 import java.time.OffsetDateTime
 
 /**
@@ -22,7 +23,11 @@ import java.time.OffsetDateTime
  * @param access used for scope checks
  */
 @Service
-class SyncSnapshotService(private val store: SyncStore, private val access: SyncAccessService) {
+class SyncSnapshotService(
+    private val store: SyncStore,
+    private val access: SyncAccessService,
+    private val objectMapper: ObjectMapper
+) {
 
     /**
      * Current change sequence of an issue
@@ -114,7 +119,11 @@ class SyncSnapshotService(private val store: SyncStore, private val access: Sync
             OPTIONAL MATCH (i)-[:STATE]->(s:IssueState)
             OPTIONAL MATCH (i)-[:BODY]->(b:Body)
             OPTIONAL MATCH (b)-[:BODY_LAST_EDITED_BY]->(be:User)
+            OPTIONAL MATCH (i)-[:TYPE]->(ty:IssueType)
+            OPTIONAL MATCH (i)-[:PRIORITY]->(pr:IssuePriority)
+            OPTIONAL MATCH (tpl:IssueTemplate)-[:USED_IN]->(i)
             RETURN i {.*} AS issue, ${actor("a")} AS author, s.isOpen AS isOpen, b {.*} AS body,
+                   s.id AS stateId, ty.id AS typeId, pr.id AS priorityId, tpl {.*} AS template,
                    ${actor("be")} AS bodyEditor,
                    [(t:Trackable)-[:ISSUE]->(i) | t.id] AS trackableIds,
                    [(i)-[:${gropius.model.issue.Issue.PUBLISHED_TO}]->(p:IMSProject) | p.id] AS publishedTo,
@@ -184,6 +193,8 @@ class SyncSnapshotService(private val store: SyncStore, private val access: Sync
             )
         }
 
+        val cohort = cohortParts(issueId, core, issue, issueProvenance, author, createdAt, instanceId)
+
         @Suppress("UNCHECKED_CAST")
         return SyncIssueSnapshot(
             id = issueId,
@@ -216,7 +227,152 @@ class SyncSnapshotService(private val store: SyncStore, private val access: Sync
             publishedTo = core["publishedTo"] as List<String>,
             trackableIds = core["trackableIds"] as List<String>,
             sequence = core["seq"] as Long,
-            deleted = false
+            deleted = false,
+            template = cohort.template,
+            type = cohort.type,
+            state = cohort.state,
+            priority = cohort.priority,
+            templatedFields = cohort.templatedFields,
+            trackables = cohort.trackables,
+            assignments = cohort.assignments,
+            relations = cohort.relations
+        )
+    }
+
+    /**
+     * The cohort sync parts of a snapshot (always filled)
+     */
+    private class CohortParts(
+        val template: SyncFieldStateString,
+        val type: SyncFieldStateString,
+        val state: SyncFieldStateIssueState,
+        val priority: SyncFieldStateNullableString,
+        val templatedFields: List<SyncFieldStateTemplatedField>,
+        val trackables: List<SyncTrackableState>,
+        val assignments: List<SyncAssignmentState>,
+        val relations: List<SyncRelationState>
+    )
+
+    /**
+     * Template, type, exact state, priority, templated fields, trackables, typed assignments and outgoing relations
+     * with the provenance of their last change (issue creation if never changed)
+     */
+    private suspend fun cohortParts(
+        issueId: String, core: Map<String, Any?>, issue: Map<String, Any?>, issueProvenance: SyncProvenance,
+        author: SyncGropiusActor, createdAt: OffsetDateTime, instanceId: String
+    ): CohortParts {
+        /** changedAt, provenance, actor of the latest event or of the issue's creation */
+        fun change(event: Pair<Map<String, Any?>, SyncGropiusActor?>?) = Triple(
+            event?.let { date(it.first["createdAt"]) } ?: createdAt,
+            event?.let { provenance(it.first, "provenance") } ?: issueProvenance,
+            if (event != null) event.second else author
+        )
+
+        val template = map(core["template"])
+        val (templateAt, templateProv, templateActor) = change(lastEvent(issueId, "TemplateChangedEvent"))
+        val (typeAt, typeProv, typeActor) = change(lastEvent(issueId, "TypeChangedEvent"))
+        val (stateAt, stateProv, stateActor) = change(lastEvent(issueId, "StateChangedEvent"))
+        val (priorityAt, priorityProv, priorityActor) = change(lastEvent(issueId, "PriorityChangedEvent"))
+
+        val fieldEvents = store.query(
+            """
+            MATCH (:Issue {id: ${'$'}id})-[:TIMELINE]->(e:TemplatedFieldChangedEvent)
+            OPTIONAL MATCH (e)-[:CREATED_BY]->(u:User)
+            WITH e, u ORDER BY ${SyncTimelineOrder.cypherOrderDesc("e")}
+            WITH e.fieldName AS name, collect({e: e {.*}, actor: ${actor("u")}})[0] AS latest
+            RETURN name, latest.e AS e, latest.actor AS actor
+            """.trimIndent(), mapOf("id" to issueId)
+        ).associate { it["name"] as String to (map(it["e"]) to it["actor"]?.let { a -> toActor(a) }) }
+        val fieldNames = template.keys.filter { it.startsWith(SPEC_PREFIX) }.map { it.removePrefix(SPEC_PREFIX) }.sorted()
+        val templatedFields = fieldNames.map { name ->
+            val raw = issue["${SyncStore.TEMPLATED_FIELDS_PREFIX}$name"] as String?
+            val value = raw?.let { runCatching { objectMapper.readTree(it) }.getOrNull() }?.takeIf { !it.isNull }
+            val (at, prov, by) = change(fieldEvents[name])
+            SyncFieldStateTemplatedField(SyncTemplatedFieldValue(name, value), at, prov, by)
+        }
+
+        val trackables = store.query(
+            """
+            MATCH (t:Trackable)-[:ISSUE]->(i:Issue {id: ${'$'}id})
+            OPTIONAL MATCH (i)-[:TIMELINE]->(e)-[:ADDED_TO|REMOVED_FROM]->(t)
+            WHERE e:AddedToTrackableEvent OR e:RemovedFromTrackableEvent
+            WITH t, e ORDER BY ${SyncTimelineOrder.cypherOrderDesc("e")}
+            WITH t, collect(e {.*, added: e:AddedToTrackableEvent}) AS events
+            RETURN t.id AS id, events ORDER BY t.id
+            """.trimIndent(), mapOf("id" to issueId)
+        ).map {
+            // the add which made the issue join: the earliest add after the last removal
+            @Suppress("UNCHECKED_CAST")
+            val events = (it["events"] as List<Any?>).map { e -> map(e) }
+            val event = events.takeWhile { e -> e["added"] == true }.lastOrNull()
+            SyncTrackableState(
+                it["id"] as String,
+                event?.let { e -> date(e["createdAt"]) } ?: createdAt,
+                event?.let { e -> provenance(e, "provenance") } ?: issueProvenance
+            )
+        }
+
+        val assignments = store.query(
+            """
+            MATCH (i:Issue {id: ${'$'}id})-[:ASSIGNMENT]->(a:Assignment)-[:USER]->(u:User)
+            OPTIONAL MATCH (a)-[:TYPE]->(at:AssignmentType)
+            OPTIONAL MATCH (i)-[:TIMELINE]->(e:AssignmentTypeChangedEvent)-[:ASSIGNMENT]->(a)
+            WITH a, u, at, e ORDER BY ${SyncTimelineOrder.cypherOrderDesc("e")}
+            WITH a, u, at, collect(e {.*})[0] AS e
+            RETURN a {.*} AS a, ${actor("u")} AS actor, at.id AS typeId, e ORDER BY a.createdAt, a.id
+            """.trimIndent(), mapOf("id" to issueId)
+        ).map {
+            val assignment = map(it["a"])
+            val event = it["e"]?.let { e -> map(e) }
+            SyncAssignmentState(
+                id = assignment["id"] as String,
+                actor = toActor(it["actor"]),
+                typeId = it["typeId"] as String?,
+                assignedAt = date(assignment["createdAt"]),
+                provenance = provenance(assignment, "provenance"),
+                typeChangedAt = event?.let { e -> date(e["createdAt"]) },
+                typeProvenance = event?.let { e -> provenance(e, "provenance") }
+            )
+        }
+
+        val relations = store.query(
+            """
+            MATCH (i:Issue {id: ${'$'}id})-[:OUTGOING_RELATION]->(r:IssueRelation)-[:RELATED_ISSUE]->(target:Issue)
+            OPTIONAL MATCH (r)-[:TYPE]->(rt:IssueRelationType)
+            OPTIONAL MATCH (i)-[:TIMELINE]->(e:OutgoingRelationTypeChangedEvent)-[:ISSUE_RELATION]->(r)
+            WITH r, target, rt, e ORDER BY ${SyncTimelineOrder.cypherOrderDesc("e")}
+            WITH r, target, rt, collect(e {.*})[0] AS e
+            RETURN r {.*} AS r, target.id AS targetId, target.origin AS targetOrigin, rt.id AS typeId, e
+            ORDER BY r.createdAt, r.id
+            """.trimIndent(), mapOf("id" to issueId)
+        ).map {
+            val relation = map(it["r"])
+            val event = it["e"]?.let { e -> map(e) }
+            val targetId = it["targetId"] as String
+            SyncRelationState(
+                id = relation["id"] as String,
+                targetIssueId = targetId,
+                targetOrigin = it["targetOrigin"] as String? ?: "gropius:$instanceId:issue:$targetId",
+                typeId = it["typeId"] as String?,
+                createdAt = date(relation["createdAt"]),
+                provenance = provenance(relation, "provenance"),
+                typeChangedAt = event?.let { e -> date(e["createdAt"]) },
+                typeProvenance = event?.let { e -> provenance(e, "provenance") }
+            )
+        }
+
+        return CohortParts(
+            template = SyncFieldStateString(template["id"] as String, templateAt, templateProv, templateActor),
+            type = SyncFieldStateString(core["typeId"] as String, typeAt, typeProv, typeActor),
+            state = SyncFieldStateIssueState(
+                SyncIssueStateRef(core["stateId"] as String, core["isOpen"] as Boolean? ?: true), stateAt, stateProv,
+                stateActor
+            ),
+            priority = SyncFieldStateNullableString(core["priorityId"] as String?, priorityAt, priorityProv, priorityActor),
+            templatedFields = templatedFields,
+            trackables = trackables,
+            assignments = assignments,
+            relations = relations
         )
     }
 
@@ -286,6 +442,9 @@ class SyncSnapshotService(private val store: SyncStore, private val access: Sync
     companion object {
         /** Maximum page size of [changes]; larger requested limits are capped */
         const val MAX_CHANGES_LIMIT = 1000
+
+        /** Property prefix of the templated field specifications of a template node */
+        private const val SPEC_PREFIX = "templateFieldSpecifications."
 
         /** Cypher expression: change sequence of issue `i` */
         const val SEQUENCE =

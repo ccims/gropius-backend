@@ -22,7 +22,7 @@ class TemplatedFieldChangedEvent(
     @FilterProperty
     val fieldName: String,
     @GraphQLIgnore
-    val oldValue: String?,
+    var oldValue: String?,
     @GraphQLIgnore
     val newValue: String
 ) : PublicTimelineItem(createdAt, lastModifiedAt) {
