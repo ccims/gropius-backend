@@ -439,7 +439,7 @@ class ApiSyncMigrationTest : ApiSyncTestBase() {
             }
             """.trimIndent(), mapOf("p" to fixture.imsProjectId, "k" to key, "v" to value), ADMIN_TOKEN
         ).path("syncSetState").asBoolean()
-        val keys = """{"component:$component":"app","state:st-open":"to-do-9a8b7c6d5e4f"}"""
+        val keys = """{"trackable:$component":"app","state:st-open":"to-do-9a8b7c6d5e4f"}"""
         assertTrue(setState("mapping.keys", keys))
         assertTrue(setState("mapping.labelIds", """{"workflow/doing":17}"""))
         assertFalse(setState("mapping.keys", """{"changed":true}"""))
