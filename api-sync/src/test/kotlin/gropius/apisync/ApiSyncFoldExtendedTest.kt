@@ -346,11 +346,11 @@ class ApiSyncFoldExtendedTest : ApiSyncTestBase() {
             )
         ).path("issueId").asString()
 
-        // to B, with an explicit type and field value; same-instant changes in the batch refer to the new template
+        // to B, with an explicit type and field value; same-instant changes after it (input order) refer to the new template
         apply(
             issueId, p,
-            change("issueState", at(10), alice, "stateId" to v["B/state/Done"]),
-            change("template", at(10), alice, "templateId" to v["B"], "typeId" to v["B/type/Story"], "fields" to mapOf("Size" to "XL"))
+            change("template", at(10), alice, "templateId" to v["B"], "typeId" to v["B/type/Story"], "fields" to mapOf("Size" to "XL")),
+            change("issueState", at(10), alice, "stateId" to v["B/state/Done"])
         )
         var snap = snapshot(issueId)
         assertEquals(v["B"], snap.path("template").path("value").asString())

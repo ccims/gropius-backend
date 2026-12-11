@@ -346,6 +346,9 @@ class SyncIssueService(
         inline fun <reified T : TimelineItem> sameInstant(at: OffsetDateTime, predicate: (T) -> Boolean = { true }): T? =
             newItems.filterIsInstance<T>().lastOrNull { it.createdAt.isEqual(at) && predicate(it) }
 
+        /** True if a template change of this batch was dropped (never back-dated): later values of its template are dropped too */
+        var templateDropped = false
+
         /** True if a template change exists after [at] (LOCAL ones at [at] count as later) */
         fun templateChangedAfter(at: OffsetDateTime): Boolean = allItems.any {
             it is TemplateChangedEvent && (it.createdAt > at ||
@@ -376,15 +379,10 @@ class SyncIssueService(
         val labelCache = mutableMapOf<String, Label>()
         var ghost: User? = null
 
-        // applied in timestamp order (input order on ties, template changes first: the other changes of the same
-        // instant refer to the new template); timestamps are stored unchanged, so ties between items are resolved by
-        // the fold order (IMPORTED before LOCAL, then id)
-        val ordered = changes.withIndex().sortedWith(
-            compareBy(
-                { clampFuture(it.value.at).toInstant() },
-                { if (it.value.type == SyncIncomingChangeType.template) 0 else 1 },
-                { it.index })
-        )
+        // applied in timestamp order, input order on ties (changes after a template change at the same instant refer to
+        // the new template); timestamps are stored unchanged, ties between items are resolved by the fold order
+        // (IMPORTED before LOCAL, then insertion order, see SyncTimelineOrder)
+        val ordered = changes.withIndex().sortedWith(compareBy({ clampFuture(it.value.at).toInstant() }, { it.index }))
         for ((index, change) in ordered) {
             val at = clampFuture(change.at)
             val actor: User = change.actorImsUserId?.let { users.imsUserOf(it, ctx.ims) }
@@ -498,9 +496,7 @@ class SyncIssueService(
                 }
 
                 SyncIncomingChangeType.template ->
-                    changeTemplate(batch, initial, change, at, actor, prov, changes.filter {
-                        it !== change && clampFuture(it.at).isEqual(at) && it.type in TEMPLATE_BOUND
-                    })
+                    changeTemplate(batch, initial, change, at, actor, prov)
 
                 SyncIncomingChangeType.type, SyncIncomingChangeType.issueState, SyncIncomingChangeType.priority,
                 SyncIncomingChangeType.field, SyncIncomingChangeType.trackableAdded,
@@ -519,6 +515,8 @@ class SyncIssueService(
         updateContext.internalUpdatedNodes += batch.newItems
         updateContext.internalUpdatedNodes += batch.relatedNewItems
         updateContext.internalUpdatedNodes += batch.relatedIssues.values
+        // insertion ordinal of the new items, carried in lastModifiedAt to markInsertionOrder (which restores it)
+        batch.newItems.forEachIndexed { i, item -> item.lastModifiedAt = item.createdAt.plusNanos(i + 1L) }
         val saved = updateContext.save(issue, nodeRepository)
         markInsertionOrder(saved.rawId!!, existingItems.mapNotNull { it.rawId })
         // SDN keeps composite map entries removed from the map: remove the properties of removed templated fields
@@ -867,34 +865,23 @@ class SyncIssueService(
      * assignment and relation types of the target template, as child items of the [TemplateChangedEvent] at the same
      * instant. Never back-dated ([valueChangedAfter]): dropped silently if any value change is later, or LOCAL at the
      * same instant. A change to the current template only applies the given type / state / fields (as plain changes).
-     *
-     * @param sameInstant the other type / issueState / priority / field changes of the batch at the same instant: they
-     *   refer to the target template and are used as its values (instead of the defaults chosen here)
      */
     private suspend fun changeTemplate(
         batch: Batch, initial: InitialValues, change: SyncIncomingChangeInput, at: OffsetDateTime, actor: User,
-        prov: Prov, sameInstant: List<SyncIncomingChangeInput>
+        prov: Prov
     ) {
         val issue = batch.issue
         val ctx = batch.ctx
         val target = node<IssueTemplate>(require(change.templateId, "templateId"), "IssueTemplate")
-        val toTarget = !same(target, issue.template().value)
-        fun lastOf(type: SyncIncomingChangeType) = if (toTarget) sameInstant.lastOrNull { it.type == type } else null
         val givenType = change.typeId?.let { typeOf(target, it) }
-            ?: lastOf(SyncIncomingChangeType.type)?.typeId?.let { id -> target.issueTypes().firstOrNull { it.rawId == id } }
         val givenState = change.stateId?.let { id ->
             node<IssueState>(id, "IssueState").also { state ->
                 require(target.issueStates().any { same(it, state) }) {
                     "IssueState $id is not part of IssueTemplate ${target.rawId}"
                 }
             }
-        } ?: lastOf(SyncIncomingChangeType.issueState)?.stateId?.let { id -> target.issueStates().firstOrNull { it.rawId == id } }
-        val samePriority = lastOf(SyncIncomingChangeType.priority)
-        val givenPriority = samePriority?.priorityId?.let { id -> target.issuePriorities().firstOrNull { it.rawId == id } }
-        val sameFields = (if (toTarget) sameInstant else emptyList())
-            .filter { it.type == SyncIncomingChangeType.field && it.name in target.templateFieldSpecifications }
-            .associate { it.name!! to fieldValue(target, it.name, it.value) }
-        val givenFields = sameFields + jsonObject(change.fields, "fields").mapValues { (name, value) ->
+        }
+        val givenFields = jsonObject(change.fields, "fields").mapValues { (name, value) ->
             fieldValue(target, name, value)
         }
         // children share the instant of the template change (ties: insertion order, see SyncTimelineOrder)
@@ -907,9 +894,10 @@ class SyncIssueService(
 
         val event = TemplateChangedEvent(at, at)
         markImported(event, ctx, prov)
-        val before = batch.allItems.filter { batch.order.compare(it, event) < 0 }
-        val type = before.filterIsInstance<TypeChangedEvent>().maxWithOrNull(batch.order)?.newType()?.value ?: initial.type
-        val state = before.filterIsInstance<StateChangedEvent>().maxWithOrNull(batch.order)?.newState()?.value
+        // existing items before the change and all items of this batch so far (equal-instant ones: insertion order)
+        val before = batch.allItems.filter { item -> batch.order.compare(item, event) < 0 || batch.newItems.any { it === item } }
+        val type = before.filterIsInstance<TypeChangedEvent>().sortedWith(batch.order).lastOrNull()?.newType()?.value ?: initial.type
+        val state = before.filterIsInstance<StateChangedEvent>().sortedWith(batch.order).lastOrNull()?.newState()?.value
             ?: initial.state
         if (same(target, issue.template().value)) {
             if (givenType != null && !same(givenType, type)) {
@@ -931,6 +919,7 @@ class SyncIssueService(
             "IssueTemplate ${target.rawId} is abstract or deprecated and cannot be used by issues"
         }
         if (valueChangedAfter(batch, at)) {
+            batch.templateDropped = true
             return
         }
         event.oldTemplate().value = issue.template().value
@@ -965,13 +954,9 @@ class SyncIssueService(
         if (!same(newState, state)) {
             next().let { t -> child(event, StateChangedEvent(t, t).also { it.oldState().value = state; it.newState().value = newState }) }
         }
-        val priority = before.filterIsInstance<PriorityChangedEvent>().maxWithOrNull(batch.order)?.let { it.newPriority().value }
+        val priority = before.filterIsInstance<PriorityChangedEvent>().sortedWith(batch.order).lastOrNull()?.let { it.newPriority().value }
             ?: (if (before.any { it is PriorityChangedEvent }) null else initial.priority)
-        val newPriority = when {
-            givenPriority != null -> givenPriority
-            samePriority != null && samePriority.priorityId == null -> null
-            else -> priority?.takeIf { p -> target.issuePriorities().any { same(it, p) } }
-        }
+        val newPriority = priority?.takeIf { p -> target.issuePriorities().any { same(it, p) } }
         if (!sameNode(newPriority, priority)) {
             next().let { t ->
                 child(event, PriorityChangedEvent(t, t).also {
@@ -986,7 +971,7 @@ class SyncIssueService(
                 continue
             }
             val assignmentType = batch.allItems.filter { it is AssignmentTypeChangedEvent && sameNode(it.assignment().value, assignment) }
-                .filter { batch.order.compare(it, event) < 0 }.maxWithOrNull(batch.order)
+                .filter { item -> before.any { it === item } }.sortedWith(batch.order).lastOrNull()
                 ?.let { (it as AssignmentTypeChangedEvent).newType().value } ?: assignment.initialType().value
             if (assignmentType != null && target.assignmentTypes().none { same(it, assignmentType) }) {
                 val t = next()
@@ -1002,7 +987,7 @@ class SyncIssueService(
                 continue
             }
             val relationType = batch.allItems.filter { it is OutgoingRelationTypeChangedEvent && sameNode(it.issueRelation().value, relation) }
-                .filter { batch.order.compare(it, event) < 0 }.maxWithOrNull(batch.order)
+                .filter { item -> before.any { it === item } }.sortedWith(batch.order).lastOrNull()
                 ?.let { (it as OutgoingRelationTypeChangedEvent).newType().value } ?: relation.initialType().value
             if (relationType != null && target.relationTypes().none { same(it, relationType) }) {
                 val t = next()
@@ -1042,7 +1027,7 @@ class SyncIssueService(
      * Value of templated field [name] after the items [before] (null = not set)
      */
     private fun fieldAt(batch: Batch, initial: InitialValues, name: String, before: List<TimelineItem>): String? {
-        return when (val last = before.filter { fieldNameOf(it) == name }.maxWithOrNull(batch.order)) {
+        return when (val last = before.filter { fieldNameOf(it) == name }.sortedWith(batch.order).lastOrNull()) {
             is TemplatedFieldChangedEvent -> last.newValue
             is RemovedTemplatedFieldEvent -> null
             else -> initial.field(name) ?: batch.issue.templatedFields[name]
@@ -1051,7 +1036,8 @@ class SyncIssueService(
 
     /**
      * Checks that a template-bound value is allowed by the issue's current template. If not, the change is dropped
-     * (false) when a later template change superseded it, else it is invalid.
+     * (false) when a later template change superseded it or an earlier template change of the batch was dropped, else
+     * it is invalid.
      *
      * @param valid true if the current template allows the value
      * @param what description for the error message
@@ -1061,7 +1047,7 @@ class SyncIssueService(
         if (valid) {
             return true
         }
-        if (batch.templateChangedAfter(at)) {
+        if (batch.templateChangedAfter(at) || batch.templateDropped) {
             return false
         }
         throw IllegalArgumentException(
@@ -1330,15 +1316,21 @@ class SyncIssueService(
     ).associate { it["id"] as String to (it["ord"] as Number).toLong() }
 
     /**
-     * Stores the insertion order (the sync sequence of this transaction) on the timeline items of issue [issueId]
-     * created by this batch (all items but [existingIds]): equal-instant items of later batches win the fold
+     * Stores the insertion order on the timeline items of issue [issueId] created by this batch (all items but
+     * [existingIds]): the sync sequence of this transaction * [ORDINALS] + the ordinal of the item in the batch (passed
+     * as `lastModifiedAt - createdAt` in nanoseconds, then restored), so equal-instant items of later batches, and later
+     * items of one batch, win the fold
      */
     private suspend fun markInsertionOrder(issueId: String, existingIds: List<String>) {
         store.query(
             """
             MATCH (:Issue {id: ${'$'}id})-[:${Issue.TIMELINE}]->(n)
             WHERE n.${SyncTimelineOrder.ORDER} IS NULL AND NOT n.id IN ${'$'}existing
-            SET n.${SyncTimelineOrder.ORDER} = ${'$'}order
+            WITH n, duration.inSeconds(n.createdAt, n.lastModifiedAt) AS d
+            WITH n, CASE WHEN d.seconds = 0 AND d.nanosecondsOfSecond > 0 AND d.nanosecondsOfSecond < $ORDINALS
+                THEN d.nanosecondsOfSecond ELSE 0 END AS ordinal
+            SET n.${SyncTimelineOrder.ORDER} = ${'$'}order * $ORDINALS + ordinal,
+                n.lastModifiedAt = CASE WHEN ordinal > 0 THEN n.createdAt ELSE n.lastModifiedAt END
             """.trimIndent(),
             mapOf("id" to issueId, "existing" to existingIds, "order" to syncChangeService.sequence())
         )
@@ -1948,13 +1940,8 @@ class SyncIssueService(
     }
 
     companion object {
-        /** Change types whose values belong to the issue's template */
-        private val TEMPLATE_BOUND = setOf(
-            SyncIncomingChangeType.type, SyncIncomingChangeType.issueState, SyncIncomingChangeType.priority,
-            SyncIncomingChangeType.field
-        )
-
-        /** Core relationship IMSProject -> scope Trackable (cohort sync, owned by the scope work package) */
+        /** Insertion ordinals per batch (see markInsertionOrder) */
+        private const val ORDINALS = 100000L
 
         /** Cypher-only property of Assignments / IssueRelations: idempotency key of assignmentAdded / relationAdded */
         const val CHANGE_KEY = "syncChangeKey"

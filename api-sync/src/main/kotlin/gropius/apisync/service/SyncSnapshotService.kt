@@ -294,13 +294,17 @@ class SyncSnapshotService(
         val trackables = store.query(
             """
             MATCH (t:Trackable)-[:ISSUE]->(i:Issue {id: ${'$'}id})
-            OPTIONAL MATCH (i)-[:TIMELINE]->(e:AddedToTrackableEvent)-[:ADDED_TO]->(t)
+            OPTIONAL MATCH (i)-[:TIMELINE]->(e)-[:ADDED_TO|REMOVED_FROM]->(t)
+            WHERE e:AddedToTrackableEvent OR e:RemovedFromTrackableEvent
             WITH t, e ORDER BY ${SyncTimelineOrder.cypherOrderDesc("e")}
-            WITH t, collect(e {.*})[0] AS e
-            RETURN t.id AS id, e ORDER BY t.id
+            WITH t, collect(e {.*, added: e:AddedToTrackableEvent}) AS events
+            RETURN t.id AS id, events ORDER BY t.id
             """.trimIndent(), mapOf("id" to issueId)
         ).map {
-            val event = it["e"]?.let { e -> map(e) }
+            // the add which made the issue join: the earliest add after the last removal
+            @Suppress("UNCHECKED_CAST")
+            val events = (it["events"] as List<Any?>).map { e -> map(e) }
+            val event = events.takeWhile { e -> e["added"] == true }.lastOrNull()
             SyncTrackableState(
                 it["id"] as String,
                 event?.let { e -> date(e["createdAt"]) } ?: createdAt,
