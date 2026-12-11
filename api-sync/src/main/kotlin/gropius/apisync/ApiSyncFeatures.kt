@@ -12,10 +12,10 @@ object ApiSyncFeatures {
     const val COHORT_V1 = "cohort-v1"
 
     /**
-     * Switch for [COHORT_V1]. Off until both WP1a and WP1b are merged (an engine that sees the flag sends the new
-     * change types, which an api-sync without WP1a rejects for the whole batch). Flip to true at that merge.
+     * Switch for [COHORT_V1]: on since WP1a (fold / snapshot / import) and WP1b (scope, catalog, actions) are both in
+     * (an engine that sees the flag sends the new change types).
      */
-    const val COHORT_V1_ENABLED: Boolean = false
+    const val COHORT_V1_ENABLED: Boolean = true
 
     /** The advertised features */
     val features: List<String> get() = if (COHORT_V1_ENABLED) listOf(COHORT_V1) else emptyList()
