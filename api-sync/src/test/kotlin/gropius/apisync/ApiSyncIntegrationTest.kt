@@ -175,6 +175,8 @@ class ApiSyncIntegrationTest : ApiSyncTestBase() {
         assertEquals(fixture.imsProjectId, snap.path("provenance").path("projectId").asString())
         assertEquals("IMS_USER", snap.path("author").path("kind").asString())
         assertEquals("1", snap.path("author").path("nativeUserId").asString())
+        // decisions-r4 §3: the IMS of an IMS user, named in attribution lines
+        assertTrue(snap.path("author").path("imsName").asString().startsWith("IMS "), snap.path("author").toString())
         assertEquals(t0.toInstant(), OffsetDateTime.parse(snap.path("createdAt").asString()).toInstant())
         assertEquals("Renamed", snap.path("title").path("value").asString())
         assertEquals("2", snap.path("title").path("actor").path("nativeUserId").asString())
@@ -872,7 +874,7 @@ class ApiSyncIntegrationTest : ApiSyncTestBase() {
         const val LINK_FIELDS = "id projectId kind nodeId issueNodeId nativeId nativeNumber nativeUrl nativeIssueId " +
                 "origin path hops owned trust state decision fingerprint base nativeAuthorIsBot nativeCreatedAt " +
                 "lastSyncedAt meta"
-        private const val ACTOR = "kind id username displayName imsId nativeUserId isBot"
+        private const val ACTOR = "kind id username displayName imsId nativeUserId isBot imsName"
         private const val PROV = "kind projectId nativeId hops"
         const val SNAPSHOT_FIELDS = "id origin originAliases provenance { $PROV } author { $ACTOR } createdAt " +
                 "title { value changedAt provenance { $PROV } actor { $ACTOR } } " +
