@@ -152,6 +152,11 @@ class ApiSyncSecurityTest : ApiSyncTestBase() {
             mapOf("n" to mapOf("projectId" to own.imsProjectId, "issueId" to otherIssue, "severity" to "INFO",
                 "code" to "X", "message" to "m")), SCOPED_TOKEN
         ))
+        val resolve = "mutation(${'$'}p: String!, ${'$'}i: String) { syncResolveNotifications(projectId: ${'$'}p, issueId: ${'$'}i, code: \"X\") }"
+        assertHasErrors(graphqlRaw(resolve, mapOf("p" to other.imsProjectId, "i" to null), SCOPED_TOKEN))
+        assertHasErrors(graphqlRaw(resolve, mapOf("p" to own.imsProjectId, "i" to otherIssue), SCOPED_TOKEN))
+        assertEquals(0, graphql(resolve, mapOf("p" to own.imsProjectId, "i" to ownIssue), SCOPED_TOKEN)
+            .path("syncResolveNotifications").asInt())
 
         // node based operations
         assertHasErrors(snapshotRaw(otherIssue, SCOPED_TOKEN))

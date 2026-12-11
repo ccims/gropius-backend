@@ -549,6 +549,26 @@ class SyncStore(private val client: ReactiveNeo4jClient, private val objectMappe
         )
     }
 
+    /**
+     * Acknowledges the open notifications of [projectId] with [code]: those of [issueId], or project-level ones (no
+     * issue) if [issueId] is null. `acknowledgedById` stays null (resolved by the sync service, not by a user).
+     *
+     * @return the number of notifications resolved
+     */
+    suspend fun resolveNotifications(projectId: String, issueId: String?, code: String): Int {
+        val record = query(
+            """
+            MATCH (n:${SyncGraph.NOTIFICATION} {projectId: ${'$'}projectId, code: ${'$'}code})
+            WHERE n.acknowledgedAt IS NULL
+                AND ((${'$'}issueId IS NULL AND n.issueId IS NULL) OR n.issueId = ${'$'}issueId)
+            SET n.acknowledgedAt = datetime()
+            RETURN count(n) AS c
+            """.trimIndent(),
+            mapOf("projectId" to projectId, "issueId" to issueId, "code" to code)
+        ).single()
+        return (record["c"] as Number).toInt()
+    }
+
     companion object {
         /** Prefix of composite templated field properties */
         const val TEMPLATED_FIELDS_PREFIX = "templatedFields."

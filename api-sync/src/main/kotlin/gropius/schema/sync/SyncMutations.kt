@@ -123,6 +123,21 @@ class SyncMutations(
         }
 
     @GraphQLDescription(
+        """Resolves sync notifications whose condition is gone: acknowledges the open notifications of an IMSProject
+        with the given code, those of issueId (which must be in scope of the token), or those without an issue if
+        issueId is null. acknowledgedAt is set, acknowledgedById stays null (resolved by the sync). Returns the number of
+        notifications resolved.
+        """
+    )
+    suspend fun syncResolveNotifications(
+        projectId: String, issueId: String?, code: String, dfe: DataFetchingEnvironment
+    ): Int = access.withPrincipal(dfe) {
+        access.project(projectId)
+        issueId?.let { access.checkIssueInCallerScope(it) }
+        store.resolveNotifications(projectId, issueId, code)
+    }
+
+    @GraphQLDescription(
         """Admin (requires the admin token): migrates an IMS of the old sync (sync-github / sync-jira) to the new sync.
         Switches the IMS, its IMSProjects, IMSUsers and IMSIssues to the templates registered for imsType (default:
         the newest registered IMSTemplate), mapping the templated fields, then creates ACTIVE issue links from the
