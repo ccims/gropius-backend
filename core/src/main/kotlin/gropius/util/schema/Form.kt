@@ -5,6 +5,11 @@ package gropius.util.schema
  */
 enum class Form {
     /**
+     * The empty form: no form keyword (only `nullable` / `metadata`), accepts any JSON value (RFC 8927 section 2.2.1).
+     */
+    EMPTY,
+
+    /**
      * The ref form.
      *
      * The `ref` keyword is used.

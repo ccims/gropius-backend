@@ -1570,7 +1570,9 @@ class SyncIssueService(
 
     /**
      * Ensures a label with [name] exists on the Trackable used for the issue (the IMSProject's Trackable if the issue
-     * is on it, else the first Trackable of the issue)
+     * is on it, else the first Trackable of the issue). Cohort sync scope: an issue only on scope Trackables gets the
+     * label of the IMSProject's Trackable (created there if missing), additionally attached to its first scope
+     * Trackable (design §2.3).
      */
     private suspend fun ensureLabel(
         issue: Issue, ctx: ProjectContext, name: String, color: String?, description: String?, actor: User,
@@ -1578,12 +1580,25 @@ class SyncIssueService(
     ): Label {
         findLabel(issue, name, cache)?.let { return it }
         val trackables = issue.trackables()
-        val trackable = if (ctx.trackable in trackables) ctx.trackable else trackables.first()
+        val scopeTrackable = trackables.firstOrNull { it.rawId in ctx.scopeTrackableIds }
+            ?.takeIf { ctx.trackable !in trackables }
+        if (scopeTrackable != null) {
+            val primaryLabel = ctx.trackable.labels().let { labels ->
+                labels.firstOrNull { it.name == name } ?: labels.firstOrNull { it.name.equals(name, true) }
+            }
+            if (primaryLabel != null) {
+                primaryLabel.trackables() += scopeTrackable
+                cache[name] = primaryLabel
+                return primaryLabel
+            }
+        }
+        val trackable = if (ctx.trackable in trackables || scopeTrackable != null) ctx.trackable else trackables.first()
         val now = OffsetDateTime.now()
         val label = Label(now, now, name, description ?: "", normalizeColor(color))
         label.createdBy().value = actor
         label.lastModifiedBy().value = actor
         label.trackables() += trackable
+        scopeTrackable?.let { label.trackables() += it }
         cache[name] = label
         return label
     }

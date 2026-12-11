@@ -1,7 +1,9 @@
 package gropius.model.sync
 
 import com.expediagroup.graphql.generator.annotations.GraphQLDescription
+import com.expediagroup.graphql.generator.annotations.GraphQLType
 import gropius.model.architecture.IMSProject
+import tools.jackson.databind.JsonNode
 import java.time.OffsetDateTime
 
 @GraphQLDescription(
@@ -36,7 +38,13 @@ class IssueSyncLink(
     @GraphQLDescription("Number of hops of the native item from its original (0 = original)")
     val hops: Int,
     @GraphQLDescription("When the sync last synced the native item")
-    val lastSyncedAt: OffsetDateTime?
+    val lastSyncedAt: OffsetDateTime?,
+    @GraphQLDescription(
+        """Link meta `retiredFrom` (`<previous project> (<identity>)`): set by the sync engine when the IMSProject was
+        re-pointed to another native project; the link (TOMBSTONE) belongs to the previous project and is not synced.
+        Null otherwise."""
+    )
+    val retiredFrom: String? = null
 )
 
 @GraphQLDescription("A notification of a sync service about an IMSProject (and optionally an Issue)")
@@ -98,4 +106,109 @@ class SyncLinkStateCount(
     val state: SyncLinkState,
     @GraphQLDescription("The number of links")
     val count: Int
+)
+
+// ---------------------------------------------------------------- cohort sync: catalog (design §3.3)
+// Shared by api-sync (`syncCatalog`) and api-public (`IMSProject.syncCatalog`); field names mirror the DTOs of
+// gropius-sync `SyncCatalog` / `CatalogTemplate` / ... so the engine decodes them directly.
+
+@GraphQLDescription("Kind of a trackable in the sync catalog")
+enum class SyncTrackableKind { PROJECT, COMPONENT }
+
+@GraphQLDescription("A named node of the sync catalog (IssueType, AssignmentType)")
+class SyncCatalogEntry(val id: String, val name: String)
+
+@GraphQLDescription("An IssueState of the sync catalog")
+class SyncCatalogState(val id: String, val name: String, val open: Boolean)
+
+@GraphQLDescription("An IssuePriority of the sync catalog")
+class SyncCatalogPriority(val id: String, val name: String, val value: Double)
+
+@GraphQLDescription("An IssueRelationType of the sync catalog")
+class SyncCatalogRelationType(val id: String, val name: String, val inverseName: String)
+
+@GraphQLDescription("An IssueTemplate of the sync catalog with its effective (incl. inherited) vocabulary")
+class SyncCatalogTemplate(
+    val id: String,
+    val name: String,
+    val deprecated: Boolean,
+    @GraphQLDescription("Abstract templates are never an import / template-change target")
+    val abstract: Boolean,
+    @GraphQLDescription("True if an issue on the primary or a scope trackable uses this template")
+    val inUse: Boolean,
+    @GraphQLDescription("Templated field name -> JTD schema (object)")
+    @GraphQLType("JSON")
+    val fieldSpecs: JsonNode,
+    val states: List<SyncCatalogState>,
+    val types: List<SyncCatalogEntry>,
+    val priorities: List<SyncCatalogPriority>,
+    val assignmentTypes: List<SyncCatalogEntry>,
+    val relationTypes: List<SyncCatalogRelationType>
+)
+
+@GraphQLDescription("A trackable of the sync catalog")
+class SyncCatalogTrackable(
+    val id: String,
+    val name: String,
+    val kind: SyncTrackableKind,
+    @GraphQLDescription("True for the IMSProject's own (SYNCS_TO) trackable")
+    val primary: Boolean
+)
+
+@GraphQLDescription(
+    """The Gropius vocabulary the sync-mapping of an IMSProject may reference: IssueTemplates (non-deprecated ones plus
+    those used by issues on the primary / scope trackables), the primary and scope trackables, scope candidates."""
+)
+class SyncCatalog(
+    val projectId: String,
+    @GraphQLDescription("Content hash (hex SHA-256); equal revision = equal catalog")
+    val revision: String,
+    val templates: List<SyncCatalogTemplate>,
+    @GraphQLDescription("Primary trackable first, then the scope trackables")
+    val trackables: List<SyncCatalogTrackable>,
+    @GraphQLDescription("Components of a Project primary trackable that are not in scope")
+    val scopeCandidates: List<SyncCatalogTrackable>
+)
+
+// ---------------------------------------------------------------- cohort sync: actions (design §3.5)
+
+@GraphQLDescription("State of a SyncAction")
+enum class SyncActionState {
+    @GraphQLDescription("Requested, not executed yet")
+    PENDING,
+
+    @GraphQLDescription("Executed by the sync engine")
+    DONE,
+
+    @GraphQLDescription("The sync engine could not execute it (see result)")
+    FAILED,
+
+    @GraphQLDescription("Cancelled by a user before the sync engine executed it")
+    CANCELLED
+}
+
+@GraphQLDescription(
+    """An operator action of an IMSProject (e.g. DETACH, RESOLVE, REFRESH), requested by a user and executed by the sync
+    engine at the start of its next cycle. kind and args are opaque to the backend (engine vocabulary)."""
+)
+class SyncAction(
+    val id: String,
+    @GraphQLDescription("Id of the IMSProject")
+    val projectId: String,
+    @GraphQLDescription("Kind of the action (1..64 characters)")
+    val kind: String,
+    @GraphQLDescription("Id of the Issue the action is about, if any")
+    val issueId: String?,
+    @GraphQLDescription("Kind-specific arguments (JSON object)")
+    @GraphQLType("JSON")
+    val args: JsonNode,
+    @GraphQLDescription("Id of the GropiusUser who requested the action")
+    val requestedById: String?,
+    val requestedAt: OffsetDateTime,
+    val state: SyncActionState,
+    @GraphQLDescription("Result written by the sync engine (JSON object), null while PENDING or if CANCELLED")
+    @GraphQLType("JSON")
+    val result: JsonNode?,
+    @GraphQLDescription("When the action was completed or cancelled")
+    val completedAt: OffsetDateTime?
 )

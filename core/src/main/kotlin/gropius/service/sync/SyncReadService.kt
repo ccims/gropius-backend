@@ -13,7 +13,10 @@ import kotlinx.coroutines.reactor.awaitSingle
 import kotlinx.coroutines.reactor.awaitSingleOrNull
 import org.springframework.data.neo4j.core.ReactiveNeo4jClient
 import org.springframework.stereotype.Service
+import tools.jackson.databind.JsonNode
 import tools.jackson.databind.ObjectMapper
+import tools.jackson.databind.node.JsonNodeFactory
+import tools.jackson.databind.node.ObjectNode
 import java.time.OffsetDateTime
 import java.time.ZonedDateTime
 
@@ -71,7 +74,8 @@ class SyncReadService(
                 owned = l["owned"] as Boolean? ?: false,
                 decision = enumValueOf(l["decision"] as String),
                 hops = (l["hops"] as Number?)?.toInt() ?: 0,
-                lastSyncedAt = toOffsetDateTime(l["lastSyncedAt"])
+                lastSyncedAt = toOffsetDateTime(l["lastSyncedAt"]),
+                retiredFrom = metaText(l["meta"], RETIRED_FROM)
             )
         }
     }
@@ -191,6 +195,36 @@ class SyncReadService(
             openNotifications = (record["open"] as Number?)?.toInt() ?: 0,
             lastNotificationAt = toOffsetDateTime(record["last"])
         )
+    }
+
+    /**
+     * The engine report of an IMSProject (state key [REPORT_KEY], see gropius-sync `SyncStateKeys.REPORT` and
+     * notes/cohort-sync/report-schema.json). Users without MANAGE_IMS on the Trackable of the IMSProject
+     * ([canSeeDetails]) only get the top-level keys [REPORT_PUBLIC_KEYS] (`summary` holds no issue / trackable ids).
+     *
+     * @param project the IMSProject (the caller must have checked READ)
+     * @param authorizationContext the user, null = no permission check
+     * @param scope the request scope (bounded concurrency, memoized permission checks)
+     * @return the report, null if none was written or the stored value is not a JSON object
+     */
+    suspend fun report(
+        project: IMSProject,
+        authorizationContext: GropiusAuthorizationContext? = null,
+        scope: SyncReadScope = SyncReadScope()
+    ): JsonNode? {
+        val value = query(
+            scope, "MATCH (s:${SyncGraph.STATE} {key: ${'$'}key}) RETURN s.value AS value",
+            mapOf("key" to "${project.rawId}|$REPORT_KEY")
+        ).firstOrNull()?.get("value") as String?
+        val report = value?.let { runCatching { objectMapper.readTree(it) }.getOrNull() } as? ObjectNode ?: return null
+        if (canSeeDetails(project, authorizationContext, scope)) {
+            return report
+        }
+        val redacted = JsonNodeFactory.instance.objectNode()
+        for (key in REPORT_PUBLIC_KEYS) {
+            report.get(key)?.let { redacted.set(key, it) }
+        }
+        return redacted
     }
 
     /**
@@ -322,6 +356,14 @@ class SyncReadService(
     @Suppress("UNCHECKED_CAST")
     private fun map(value: Any?): Map<String, Any?> = value as Map<String, Any?>
 
+    /**
+     * A string value of the stored link meta (JSON string), null if missing, not a string or the meta is invalid
+     */
+    private fun metaText(meta: Any?, key: String): String? {
+        val node = (meta as? String)?.let { runCatching { objectMapper.readTree(it) }.getOrNull() } ?: return null
+        return node.get(key)?.takeIf { it.isString }?.asString()
+    }
+
     private fun toOffsetDateTime(value: Any?): OffsetDateTime? = when (value) {
         null -> null
         is OffsetDateTime -> value
@@ -340,5 +382,20 @@ class SyncReadService(
 
         /** Message of notifications for users without MANAGE_IMS on the Trackable of the IMSProject */
         const val REDACTED_MESSAGE = ""
+
+        /**
+         * State key (per IMSProject) of the engine report (gropius-sync `SyncStateKeys.REPORT`), size-capped by
+         * api-sync ([REPORT_MAX_BYTES])
+         */
+        const val REPORT_KEY = "report"
+
+        /** Size cap of the [REPORT_KEY] value in UTF-8 bytes (gropius-sync `SyncStateKeys.REPORT_MAX_BYTES`) */
+        const val REPORT_MAX_BYTES = 262_144
+
+        /** Top-level report keys visible without MANAGE_IMS (no issue / trackable ids in them) */
+        val REPORT_PUBLIC_KEYS = listOf("schema", "generatedAt", "cycle", "summary")
+
+        /** Issue link meta key set by the engine when an IMSProject was re-pointed (gropius-sync `Meta.RETIRED_FROM`) */
+        const val RETIRED_FROM = "retiredFrom"
     }
 }
