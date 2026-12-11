@@ -69,6 +69,8 @@ class Validator {
         }
 
         when (schema.form) {
+            Form.EMPTY -> {}
+
             Form.REF -> {
                 if (state.schemaTokens.size == MAX_DEPTH) {
                     throw MaxDepthExceededException()

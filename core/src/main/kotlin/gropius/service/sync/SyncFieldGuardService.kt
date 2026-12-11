@@ -76,20 +76,26 @@ class SyncFieldGuardService(
      *   EXPORT_ONLY), forwardImported or editForeignIssues false -> true, untrustedComments HOLD -> IMPORT (unknown /
      *   missing = HOLD), additional trustedSyncAccounts, originMode HASHED -> PLAIN;
      * - a loosened brake: higher hopLimit, maxCopies, maxCreatesPerCycle; lower holdCycles, echoWindowCycles;
-     *   echoMatching or resolveRaces true -> false; identityPreserving false -> true.
+     *   echoMatching or resolveRaces true -> false; identityPreserving false -> true;
+     * - cohort sync keys (appended in this order): mode DRY_RUN / PAUSED -> LIVE, higher maxWritesPerCycle,
+     *   foreignCommentEdits IGNORE -> CORRECTION_NOTE; editForeignIssues is ordered false < true = "FIELDS" < "ALL"
+     *   (reported under its existing key).
+     *
+     * The keys come in the order of gropius-sync `SyncPolicy.wideningKeys`; both are tested against the shared vectors
+     * `cohort-sync/policy-widening-vectors.json`.
      *
      * @param old the old JSON value (string as stored), null if not set
      * @param new the new JSON value (string as stored), null if not set
      * @return the widened keys, empty if the policy is the same or narrower
      */
     fun policyWidening(old: String?, new: String?): List<String> {
-        val before = policy(old)
-        val after = policy(new)
+        val before = policy(old, asNew = false)
+        val after = policy(new, asNew = true)
         return buildList {
             if (after.exportRank > before.exportRank) add("exportPolicy")
             if (after.exports && !before.exports) add("direction")
             if (after.forwardImported && !before.forwardImported) add("forwardImported")
-            if (after.editForeignIssues && !before.editForeignIssues) add("editForeignIssues")
+            if (after.foreignIssueEdits > before.foreignIssueEdits) add("editForeignIssues")
             if (after.importUntrustedComments && !before.importUntrustedComments) add("untrustedComments")
             if (!before.trustedSyncAccounts.containsAll(after.trustedSyncAccounts)) add("trustedSyncAccounts")
             if (after.plainOrigins && !before.plainOrigins) add("originMode")
@@ -101,6 +107,10 @@ class SyncFieldGuardService(
             if (!after.echoMatching && before.echoMatching) add("echoMatching")
             if (!after.resolveRaces && before.resolveRaces) add("resolveRaces")
             if (after.identityPreserving && !before.identityPreserving) add("identityPreserving")
+            // cohort sync keys (design §3.4, wp0-contract D6)
+            if (after.live && !before.live) add("mode")
+            if (after.maxWritesPerCycle > before.maxWritesPerCycle) add("maxWritesPerCycle")
+            if (after.correctionNotes && !before.correctionNotes) add("foreignCommentEdits")
         }
     }
 
@@ -173,7 +183,7 @@ class SyncFieldGuardService(
         val exports: Boolean,
         val trustedSyncAccounts: Set<String>,
         val forwardImported: Boolean,
-        val editForeignIssues: Boolean,
+        val foreignIssueEdits: Int,
         val importUntrustedComments: Boolean,
         val plainOrigins: Boolean,
         val hopLimit: Int,
@@ -183,14 +193,26 @@ class SyncFieldGuardService(
         val echoWindowCycles: Int,
         val echoMatching: Boolean,
         val resolveRaces: Boolean,
-        val identityPreserving: Boolean
+        val identityPreserving: Boolean,
+        val live: Boolean,
+        val maxWritesPerCycle: Int,
+        val correctionNotes: Boolean
     )
 
     /**
      * Parses a policy (lenient per key: invalid values take the default; the JTD schema of the field rejects them on
-     * save, and gropius-sync refuses to sync a project whose stored policy has an invalid key)
+     * save, and gropius-sync refuses to sync a project whose stored policy has an invalid key).
+     *
+     * Exceptions (fail closed): an invalid `editForeignIssues` (its cohort JTD, gropius-sync
+     * `SyncPolicy.JTD_SCHEMA_COHORT`, is the empty form, so any JSON passes the template validation) counts as the
+     * highest level in the new policy and as the lowest in the old one; an invalid `mode` counts as LIVE in the new
+     * policy and as not LIVE in the old one. Saving such a value therefore needs ADMIN on the IMS, and gropius-sync
+     * refuses to sync it anyway.
+     *
+     * @param value the JSON value (string as stored)
+     * @param asNew true if this is the new value of a change (see `editForeignIssues` above)
      */
-    private fun policy(value: String?): Policy {
+    private fun policy(value: String?, asNew: Boolean): Policy {
         val node = parse(value)?.let { if (it.isString) parse(it.asString()) else it }?.takeIf { it.isObject }
         fun text(name: String) = node?.get(name)?.takeIf { it.isString }?.asString()?.uppercase()
         fun bool(name: String, default: Boolean) = node?.get(name)?.takeIf { it.isBoolean }?.asBoolean() ?: default
@@ -206,7 +228,7 @@ class SyncFieldGuardService(
             exports = direction != "IMPORT_ONLY",
             trustedSyncAccounts = trusted,
             forwardImported = bool("forwardImported", true),
-            editForeignIssues = bool("editForeignIssues", false),
+            foreignIssueEdits = foreignIssueEdits(node?.get("editForeignIssues"), asNew),
             importUntrustedComments = text("untrustedComments") == "IMPORT",
             plainOrigins = text("originMode") != "HASHED",
             hopLimit = int("hopLimit", 6),
@@ -216,8 +238,32 @@ class SyncFieldGuardService(
             echoWindowCycles = int("echoWindowCycles", 5),
             echoMatching = bool("echoMatching", true),
             resolveRaces = bool("resolveRaces", true),
-            identityPreserving = bool("identityPreserving", true)
+            identityPreserving = bool("identityPreserving", true),
+            live = live(node?.get("mode"), asNew),
+            maxWritesPerCycle = int("maxWritesPerCycle", DEFAULT_MAX_WRITES_PER_CYCLE),
+            correctionNotes = text("foreignCommentEdits") == "CORRECTION_NOTE"
         )
+    }
+
+    /**
+     * True if the `mode` value means LIVE: missing / null / `"LIVE"` (case-insensitive); `"DRY_RUN"` / `"PAUSED"` not.
+     * Any other value: LIVE if [asNew], else not (see [policy]).
+     */
+    private fun live(node: JsonNode?, asNew: Boolean): Boolean = when {
+        node == null || node.isNull -> true
+        node.isString && node.asString().uppercase(Locale.ROOT) in MODES -> node.asString().uppercase(Locale.ROOT) == LIVE
+        else -> asNew
+    }
+
+    /**
+     * Level of the `editForeignIssues` value: 0 = none (`false`, missing, null), 1 = fields (`true`, `"FIELDS"`),
+     * 2 = all (`"ALL"`); strings are case-insensitive. Any other value: 2 if [asNew], else 0 (see [policy]).
+     */
+    private fun foreignIssueEdits(node: JsonNode?, asNew: Boolean): Int = when {
+        node == null || node.isNull -> 0
+        node.isBoolean -> if (node.asBoolean()) 1 else 0
+        node.isString -> FOREIGN_ISSUE_EDIT_LEVELS[node.asString().uppercase(Locale.ROOT)] ?: if (asNew) 2 else 0
+        else -> if (asNew) 2 else 0
     }
 
     /**
@@ -242,5 +288,9 @@ class SyncFieldGuardService(
         private const val DEFAULT_EXPORT_POLICY = "ORIGINALS_ONLY"
         private val DIRECTIONS = setOf("BOTH", "IMPORT_ONLY", "EXPORT_ONLY")
         private const val DEFAULT_DIRECTION = "BOTH"
+        private val MODES = setOf("LIVE", "DRY_RUN", "PAUSED")
+        private const val LIVE = "LIVE"
+        private const val DEFAULT_MAX_WRITES_PER_CYCLE = 200
+        private val FOREIGN_ISSUE_EDIT_LEVELS = mapOf("FIELDS" to 1, "ALL" to 2)
     }
 }

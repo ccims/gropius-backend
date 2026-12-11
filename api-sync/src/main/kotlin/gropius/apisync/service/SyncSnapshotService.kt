@@ -3,6 +3,7 @@ package gropius.apisync.service
 import gropius.apisync.dto.*
 import gropius.model.sync.*
 import gropius.apisync.store.SyncStore
+import gropius.model.architecture.IMSProject
 import gropius.model.sync.SyncGraph
 import gropius.model.sync.SyncProvenance
 import org.springframework.stereotype.Service
@@ -13,8 +14,9 @@ import java.time.OffsetDateTime
  *
  * Change feed: the sequence of an issue is `max(issue.syncSequence, max(timelineItem.syncSequence))`; it is bumped by
  * every save of the issue or one of its timeline items in any app (see core `SyncSequenceCallback`). Feed of an
- * IMSProject = issues on its Trackable, issues linked to it, issues whose RemovedFromTrackableEvent removed them from
- * the Trackable, and tombstones of deleted issues that were on the Trackable or linked to the IMSProject.
+ * IMSProject = issues on its Trackables (the primary one and the sync scope Trackables, cohort sync), issues linked to
+ * it, issues whose RemovedFromTrackableEvent removed them from one of these Trackables, and tombstones of deleted
+ * issues that were on one of them or linked to the IMSProject.
  *
  * @param store used for Cypher
  * @param access used for scope checks
@@ -64,18 +66,21 @@ class SyncSnapshotService(private val store: SyncStore, private val access: Sync
         return store.query(
             """
             CALL {
-                MATCH (p:IMSProject {id: ${'$'}projectId})<-[:SYNCS_TO]-(t:Trackable)
+                MATCH (p:IMSProject {id: ${'$'}projectId})
+                WITH p, [(p)-[:SYNCS_TO|${IMSProject.SYNC_SCOPE}]-(t:Trackable) | t] AS ts
+                WHERE size(ts) > 0
                 CALL {
-                    WITH t, p
+                    WITH ts, p
                     MATCH (i:Issue) WHERE i.syncSequence > ${'$'}after
-                      AND ((t)-[:ISSUE]->(i) OR EXISTS { (i)<-[:${SyncGraph.LINK_NODE}]-(:${SyncGraph.LINK} {projectId: p.id}) })
+                      AND (any(t IN ts WHERE (t)-[:ISSUE]->(i))
+                        OR EXISTS { (i)<-[:${SyncGraph.LINK_NODE}]-(:${SyncGraph.LINK} {projectId: p.id}) })
                     RETURN i
                     UNION
-                    WITH t, p
+                    WITH ts, p
                     MATCH (x:TimelineItem) WHERE x.syncSequence > ${'$'}after
                     MATCH (i:Issue)-[:TIMELINE]->(x)
-                    WHERE (t)-[:ISSUE]->(i)
-                      OR (x:RemovedFromTrackableEvent AND (x)-[:REMOVED_FROM]->(t))
+                    WHERE any(t IN ts WHERE (t)-[:ISSUE]->(i))
+                      OR (x:RemovedFromTrackableEvent AND any(t IN ts WHERE (x)-[:REMOVED_FROM]->(t)))
                       OR EXISTS { (i)<-[:${SyncGraph.LINK_NODE}]-(:${SyncGraph.LINK} {projectId: p.id}) }
                     RETURN i
                 }
@@ -83,9 +88,11 @@ class SyncSnapshotService(private val store: SyncStore, private val access: Sync
                 WITH i, $SEQUENCE AS seq
                 RETURN i.id AS id, seq, false AS deleted
                 UNION
-                MATCH (p:IMSProject {id: ${'$'}projectId})<-[:SYNCS_TO]-(t:Trackable)
+                MATCH (p:IMSProject {id: ${'$'}projectId})
+                WITH p, [(p)-[:SYNCS_TO|${IMSProject.SYNC_SCOPE}]-(t:Trackable) | t.id] AS tids
+                WHERE size(tids) > 0
                 MATCH (ts:${SyncGraph.TOMBSTONE}) WHERE ts.syncSequence > ${'$'}after
-                  AND (t.id IN ts.trackableIds OR p.id IN ts.projectIds)
+                  AND (any(tid IN tids WHERE tid IN ts.trackableIds) OR p.id IN ts.projectIds)
                 RETURN ts.nodeId AS id, ts.syncSequence AS seq, true AS deleted
             }
             WITH id, seq, deleted WHERE seq > ${'$'}after AND (${'$'}upTo IS NULL OR seq <= ${'$'}upTo)

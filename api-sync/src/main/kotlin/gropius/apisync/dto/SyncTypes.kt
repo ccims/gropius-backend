@@ -4,6 +4,7 @@ package gropius.apisync.dto
 
 import com.expediagroup.graphql.generator.annotations.GraphQLDescription
 import com.expediagroup.graphql.generator.annotations.GraphQLType
+import gropius.apisync.ApiSyncFeatures
 import gropius.model.sync.*
 import tools.jackson.databind.JsonNode
 import java.time.OffsetDateTime
@@ -23,7 +24,12 @@ class SyncInstanceInfo(
     val instanceId: String,
     @GraphQLDescription("Configured name of this instance")
     val name: String
-)
+) {
+    @GraphQLDescription(
+        "Optional api-sync features, e.g. \"cohort-v1\" (cohort sync contract, see ApiSyncFeatures). Old clients do not ask."
+    )
+    val features: List<String> get() = ApiSyncFeatures.features
+}
 
 @GraphQLDescription("An IMSProject of a registered sync IMS type, with raw templated fields")
 class SyncRawImsProject(
@@ -37,7 +43,9 @@ class SyncRawImsProject(
     val imsFields: JsonNode,
     @GraphQLDescription("Templated fields of the IMSProject (name -> JSON value)")
     @GraphQLType("JSON")
-    val projectFields: JsonNode
+    val projectFields: JsonNode,
+    @GraphQLDescription("Ids of the sync scope Trackables besides trackableId (SYNC_SCOPE), sorted; empty = primary only")
+    val scopeTrackableIds: List<String> = emptyList()
 )
 
 @GraphQLDescription("Result of syncEnsureTemplates")
