@@ -90,6 +90,7 @@ class SyncStore(private val client: ReactiveNeo4jClient, private val objectMappe
             "CREATE CONSTRAINT sync_instance_key IF NOT EXISTS FOR (s:${SyncGraph.INSTANCE}) REQUIRE s.key IS UNIQUE",
             "CREATE CONSTRAINT sync_ims_type_key IF NOT EXISTS FOR (s:${SyncGraph.IMS_TYPE}) REQUIRE s.imsType IS UNIQUE",
             "CREATE INDEX sync_notification_project IF NOT EXISTS FOR (n:${SyncGraph.NOTIFICATION}) ON (n.projectId)",
+            "CREATE INDEX sync_notification_issue IF NOT EXISTS FOR (n:${SyncGraph.NOTIFICATION}) ON (n.issueId)",
             "CREATE CONSTRAINT sync_ims_user_key IF NOT EXISTS FOR (u:IMSUser) REQUIRE u.syncKey IS UNIQUE"
         )
         for (statement in statements) {
