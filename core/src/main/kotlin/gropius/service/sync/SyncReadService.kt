@@ -10,6 +10,7 @@ import gropius.repository.architecture.IMSProjectRepository
 import gropius.service.common.NodeService
 import io.github.graphglue.authorization.Permission
 import kotlinx.coroutines.reactor.awaitSingle
+import kotlinx.coroutines.reactor.awaitSingleOrNull
 import org.springframework.data.neo4j.core.ReactiveNeo4jClient
 import org.springframework.stereotype.Service
 import tools.jackson.databind.ObjectMapper
@@ -38,16 +39,22 @@ class SyncReadService(
      *
      * @param issue the Issue
      * @param authorizationContext the user, null = no permission check
+     * @param scope the request scope (bounded concurrency, memoized permission checks)
      * @return the links, issue links first
      */
-    suspend fun issueLinks(issue: Issue, authorizationContext: GropiusAuthorizationContext?): List<IssueSyncLink> {
+    suspend fun issueLinks(
+        issue: Issue, authorizationContext: GropiusAuthorizationContext?, scope: SyncReadScope = SyncReadScope()
+    ): List<IssueSyncLink> {
         val records = query(
+            scope,
             """
             MATCH (l:${SyncGraph.LINK}) WHERE l.nodeId = ${'$'}id OR l.issueNodeId = ${'$'}id
             RETURN l {.*} AS l ORDER BY l.kind DESC, l.projectId, l.createdAt
             """.trimIndent(), mapOf("id" to issue.rawId)
         ).map { map(it["l"]) }
-        val projects = readableProjects(records.mapNotNull { it["projectId"] as String? }.toSet(), authorizationContext)
+        val projects = readableProjects(
+            records.mapNotNull { it["projectId"] as String? }.toSet(), authorizationContext, scope
+        )
         return records.mapNotNull { l ->
             val project = projects[l["projectId"]] ?: return@mapNotNull null
             IssueSyncLink(
@@ -77,6 +84,7 @@ class SyncReadService(
      * @param includeAcknowledged if true, acknowledged notifications are included
      * @param limit maximum number of notifications
      * @param authorizationContext the user, null = no permission check
+     * @param scope the request scope (bounded concurrency, memoized permission checks)
      * @return the notifications
      */
     suspend fun notifications(
@@ -84,23 +92,29 @@ class SyncReadService(
         imsProjectId: String?,
         includeAcknowledged: Boolean,
         limit: Int,
-        authorizationContext: GropiusAuthorizationContext?
+        authorizationContext: GropiusAuthorizationContext?,
+        scope: SyncReadScope = SyncReadScope()
     ): List<SyncNotification> {
+        // separate conditions instead of `${'$'}issueId IS NULL OR ...`, so the planner can use the indices on
+        // issueId / projectId (sync_notification_issue / sync_notification_project, created by api-sync)
+        val conditions = listOfNotNull(
+            "n.issueId = ${'$'}issueId".takeIf { issueId != null },
+            "n.projectId = ${'$'}projectId".takeIf { imsProjectId != null },
+            "n.acknowledgedAt IS NULL".takeIf { !includeAcknowledged }
+        )
         val records = query(
+            scope,
             """
             MATCH (n:${SyncGraph.NOTIFICATION})
-            WHERE (${'$'}issueId IS NULL OR n.issueId = ${'$'}issueId)
-                AND (${'$'}projectId IS NULL OR n.projectId = ${'$'}projectId)
-                AND (${'$'}all OR n.acknowledgedAt IS NULL)
+            ${if (conditions.isEmpty()) "" else conditions.joinToString(" AND ", prefix = "WHERE ")}
             RETURN n {.*} AS n ORDER BY n.createdAt DESC LIMIT ${'$'}limit
             """.trimIndent(),
-            mapOf(
-                "issueId" to issueId, "projectId" to imsProjectId, "all" to includeAcknowledged,
-                "limit" to limit.coerceIn(1, 1000).toLong()
-            )
+            mapOf("issueId" to issueId, "projectId" to imsProjectId, "limit" to limit.coerceIn(1, 1000).toLong())
         ).map { map(it["n"]) }
-        val readable = readableProjects(records.mapNotNull { it["projectId"] as String? }.toSet(), authorizationContext)
-        val managed = readable.filterValues { canSeeDetails(it, authorizationContext) }.keys
+        val readable = readableProjects(
+            records.mapNotNull { it["projectId"] as String? }.toSet(), authorizationContext, scope
+        )
+        val managed = readable.filterValues { canSeeDetails(it, authorizationContext, scope) }.keys
         return records.filter { it["projectId"] in readable }.map { toNotification(it, it["projectId"] in managed) }
     }
 
@@ -110,12 +124,22 @@ class SyncReadService(
      *
      * @param project the IMSProject
      * @param authorizationContext the user, null = no permission check
+     * @param scope the request scope, the result is memoized per IMSProject in it
      * @return true if allowed
      */
-    suspend fun canSeeDetails(project: IMSProject, authorizationContext: GropiusAuthorizationContext?): Boolean {
-        return authorizationContext == null || evaluatePermission(
-            project.trackable().value, Permission(TrackablePermission.MANAGE_IMS, authorizationContext)
-        )
+    suspend fun canSeeDetails(
+        project: IMSProject, authorizationContext: GropiusAuthorizationContext?, scope: SyncReadScope = SyncReadScope()
+    ): Boolean {
+        if (authorizationContext == null) {
+            return true
+        }
+        return scope.memo("details|${memoUser(authorizationContext)}|${project.rawId}") {
+            scope.limited {
+                evaluatePermission(
+                    project.trackable().value, Permission(TrackablePermission.MANAGE_IMS, authorizationContext)
+                )
+            }
+        }
     }
 
     /**
@@ -124,14 +148,19 @@ class SyncReadService(
      * @param imsProjectId the IMSProject (the caller must have checked READ)
      * @param authorizationContext the user, null = no permission check; `lastError` is only returned with MANAGE_IMS
      *   on the Trackable of the IMSProject ([canSeeDetails])
+     * @param scope the request scope (bounded concurrency, memoized permission checks)
      * @return the status
      */
     suspend fun status(
-        imsProjectId: String, authorizationContext: GropiusAuthorizationContext? = null
+        imsProjectId: String,
+        authorizationContext: GropiusAuthorizationContext? = null,
+        scope: SyncReadScope = SyncReadScope()
     ): IMSProjectSyncStatus {
-        val showDetails = authorizationContext == null ||
-                canSeeDetails(repository.findById(imsProjectId).awaitSingle(), authorizationContext)
+        val showDetails = authorizationContext == null || canSeeDetails(
+            scope.limited { repository.findById(imsProjectId).awaitSingle() }, authorizationContext, scope
+        )
         val record = query(
+            scope,
             """
             OPTIONAL MATCH (s:${SyncGraph.STATE} {key: ${'$'}stateKey})
             CALL {
@@ -210,7 +239,9 @@ class SyncReadService(
     suspend fun acknowledgeNotification(
         authorizationContext: GropiusAuthorizationContext, id: String
     ): SyncNotification {
+        val scope = SyncReadScope()
         val projectId = query(
+            scope,
             "MATCH (n:${SyncGraph.NOTIFICATION} {id: ${'$'}id}) RETURN n.projectId AS projectId", mapOf("id" to id)
         ).firstOrNull()?.get("projectId") as String? ?: throw IllegalArgumentException("Notification $id not found")
         val project = repository.findById(projectId).awaitSingle()
@@ -219,6 +250,7 @@ class SyncReadService(
             "acknowledge sync notifications of the IMSProject"
         )
         val record = query(
+            scope,
             """
             MATCH (n:${SyncGraph.NOTIFICATION} {id: ${'$'}id})
             SET n.acknowledgedAt = coalesce(n.acknowledgedAt, datetime()),
@@ -230,19 +262,33 @@ class SyncReadService(
     }
 
     /**
-     * Loads the IMSProjects with the given ids which the user can read
+     * Loads the IMSProjects with the given ids which the user can read (memoized per IMSProject in [scope])
      */
     private suspend fun readableProjects(
-        ids: Set<String>, authorizationContext: GropiusAuthorizationContext?
+        ids: Set<String>, authorizationContext: GropiusAuthorizationContext?, scope: SyncReadScope
     ): Map<String, IMSProject> {
-        if (ids.isEmpty()) {
-            return emptyMap()
+        val result = mutableMapOf<String, IMSProject>()
+        for (id in ids) {
+            val project = scope.memo("readable|${memoUser(authorizationContext)}|$id") {
+                val project = scope.limited { repository.findById(id).awaitSingleOrNull() }
+                project?.takeIf {
+                    authorizationContext == null || scope.limited {
+                        evaluatePermission(it, Permission(NodePermission.READ, authorizationContext))
+                    }
+                }
+            }
+            if (project != null) {
+                result[id] = project
+            }
         }
-        val projects = repository.findAllById(ids).collectList().awaitSingle()
-        return projects.filter {
-            authorizationContext == null || evaluatePermission(it, Permission(NodePermission.READ, authorizationContext))
-        }.associateBy { it.rawId!! }
+        return result
     }
+
+    /**
+     * The part of the memo keys that identifies the user, so a scope never mixes the results of different users
+     */
+    private fun memoUser(authorizationContext: GropiusAuthorizationContext?): String =
+        authorizationContext?.let { "${it.userId}|${it.checkPermission}" } ?: "-"
 
     /**
      * Converts a stored notification
@@ -263,12 +309,14 @@ class SyncReadService(
         acknowledgedById = n["acknowledgedById"] as String?
     )
 
-    private suspend fun query(cypher: String, params: Map<String, Any?>): List<Map<String, Any?>> {
+    private suspend fun query(
+        scope: SyncReadScope, cypher: String, params: Map<String, Any?>
+    ): List<Map<String, Any?>> {
         var spec: ReactiveNeo4jClient.RunnableSpec = neo4jClient.query(cypher)
         for ((name, value) in params) {
             spec = spec.bind(value).to(name)
         }
-        return spec.fetch().all().collectList().awaitSingle()
+        return scope.limited { spec.fetch().all().collectList().awaitSingle() }
     }
 
     @Suppress("UNCHECKED_CAST")

@@ -12,6 +12,7 @@ import gropius.authorization.gropiusAuthorizationContext
 import gropius.model.sync.IssueSyncLink
 import gropius.model.sync.SyncNotification
 import gropius.model.sync.SyncProvenance
+import gropius.service.sync.SyncReadScope
 import gropius.service.sync.SyncReadService
 import graphql.schema.DataFetchingEnvironment
 import org.springframework.beans.factory.annotation.Autowired
@@ -143,7 +144,9 @@ class Issue(
         @Autowired
         syncReadService: SyncReadService
     ): List<IssueSyncLink> {
-        return syncReadService.issueLinks(this, if (dfe.checkPermission) dfe.gropiusAuthorizationContext else null)
+        return syncReadService.issueLinks(
+            this, if (dfe.checkPermission) dfe.gropiusAuthorizationContext else null, SyncReadScope.of(dfe)
+        )
     }
 
     @GraphQLDescription(
@@ -162,7 +165,7 @@ class Issue(
     ): List<SyncNotification> {
         return syncReadService.notifications(
             rawId, null, includeAcknowledged ?: false, first ?: 50,
-            if (dfe.checkPermission) dfe.gropiusAuthorizationContext else null
+            if (dfe.checkPermission) dfe.gropiusAuthorizationContext else null, SyncReadScope.of(dfe)
         )
     }
 

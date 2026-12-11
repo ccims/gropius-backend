@@ -6,6 +6,7 @@ import gropius.authorization.RELATED_TO_ADMIN_NODE_PERMISSION_RULE
 import gropius.model.sync.IMSProjectSyncStatus
 import gropius.model.sync.SyncNotification
 import gropius.model.template.BaseTemplate
+import gropius.service.sync.SyncReadScope
 import gropius.service.sync.SyncReadService
 import gropius.authorization.checkPermission
 import gropius.authorization.gropiusAuthorizationContext
@@ -73,7 +74,9 @@ class IMSProject(
         @Autowired
         syncReadService: SyncReadService
     ): IMSProjectSyncStatus {
-        return syncReadService.status(rawId!!, if (dfe.checkPermission) dfe.gropiusAuthorizationContext else null)
+        return syncReadService.status(
+            rawId!!, if (dfe.checkPermission) dfe.gropiusAuthorizationContext else null, SyncReadScope.of(dfe)
+        )
     }
 
     @GraphQLDescription(
@@ -93,7 +96,7 @@ class IMSProject(
         // the IMSProject itself is readable (GraphGlue checked READ); messages need MANAGE_IMS (checked by the service)
         return syncReadService.notifications(
             null, rawId, includeAcknowledged ?: false, first ?: 50,
-            if (dfe.checkPermission) dfe.gropiusAuthorizationContext else null
+            if (dfe.checkPermission) dfe.gropiusAuthorizationContext else null, SyncReadScope.of(dfe)
         )
     }
 }
