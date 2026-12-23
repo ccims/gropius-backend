@@ -69,16 +69,15 @@ interface NodeBatchUpdater {
     /**
      * Deletes all [deletedNodes] and saves all [updatedNodes] to the database
      *
-     * @param nodes additional already persisted nodes to save, which the saved versions of should be returned
+     * @param nodes additional nodes to save, which the saved versions of should be returned
      * @param nodeRepository the repository to use for saving and deleting
      * @return the saved versions of [nodes], in the same order
      */
     suspend fun <T : Node> saveAll(nodes: List<T>, nodeRepository: NodeRepository): List<T> {
-        require(nodes.all { it.rawId != null }) { "The provided nodes must be identifiable by id" }
-
         nodeRepository.deleteAll(deletedNodes).awaitSingleOrNull()
-        val savedNodes = nodeRepository.saveAll(updatedNodes + nodes).collectList().awaitSingle().associateBy { it.rawId }
+        // the saved nodes are returned in the order of the provided nodes
+        val savedNodes = nodeRepository.saveAll(updatedNodes.toList() + nodes).collectList().awaitSingle()
         @Suppress("UNCHECKED_CAST")
-        return nodes.map { savedNodes.getValue(it.rawId) as T }
+        return savedNodes.takeLast(nodes.size) as List<T>
     }
 }

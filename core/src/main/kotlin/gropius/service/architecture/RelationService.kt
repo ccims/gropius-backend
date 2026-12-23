@@ -23,6 +23,7 @@ import gropius.service.common.NodeService
 import gropius.service.template.TemplateService
 import gropius.service.template.TemplatedNodeService
 import io.github.graphglue.authorization.Permission
+import io.github.graphglue.model.property.NodeCache
 import org.springframework.stereotype.Service
 
 /**
@@ -58,22 +59,7 @@ class RelationService(
         authorizationContext: GropiusAuthorizationContext, input: CreateRelationInput
     ): Relation {
         input.validate()
-        val start = relationPartnerRepository.findById(input.start)
-        val end = relationPartnerRepository.findById(input.end)
-        checkRelationAuthorization(start, end, authorizationContext)
-        val template = relationTemplateRepository.findById(input.template)
-        validateRelationStartAndEnd(start, end, template)
-        val templatedFields = templatedNodeService.validateInitialTemplatedFields(template, input)
-        val relation = Relation(templatedFields)
-        relation.start().value = start
-        relation.end().value = end
-        input.startParts.ifPresent { relation.startParts() += getInterfaceParts(start, it) }
-        input.endParts.ifPresent { relation.endParts() += getInterfaceParts(end, it) }
-        templateService.validateTemplateUsage(template)
-        relation.template().value = template
-        val graphUpdater = ComponentGraphUpdater()
-        graphUpdater.createRelation(relation)
-        return graphUpdater.save(relation, nodeRepository)
+        return createRelations(authorizationContext, listOf(input)).single()
     }
 
     /**
@@ -88,28 +74,120 @@ class RelationService(
         authorizationContext: GropiusAuthorizationContext, input: BulkCreateRelationInput
     ): List<Relation> {
         input.validate()
-        val relations = input.relations.map { createRelation(authorizationContext, it) }
-        return relations
+        return createRelations(authorizationContext, input.relations)
     }
 
     /**
-     * Checks that the user has the permission to relate from [start] and relate to [end]
+     * Creates multiple [Relation]s based on the provided [inputs]
+     * Has the same result as creating the [Relation]s one after another, but if possible, the affected part of the
+     * graph is only loaded and saved once
+     * Checks the authorization status, does not validate the [inputs]
      *
+     * @param authorizationContext used to check for the required permission
+     * @param inputs define the [Relation]s
+     * @return the saved created [Relation]s, in the same order as [inputs]
+     */
+    private suspend fun createRelations(
+        authorizationContext: GropiusAuthorizationContext, inputs: List<CreateRelationInput>
+    ): List<Relation> {
+        val createdRelations = mutableListOf<Relation>()
+        val authorizedStarts = mutableSetOf<ID>()
+        val authorizedEnds = mutableSetOf<ID>()
+        val remainingInputs = ArrayDeque(inputs)
+        while (remainingInputs.isNotEmpty()) {
+            val graphUpdater = ComponentGraphUpdater()
+            val cache = graphUpdater.cache
+            val relationPartners = mutableMapOf<ID, RelationPartner>()
+            val templates = mutableMapOf<ID, RelationTemplate>()
+            val relations = mutableListOf<Relation>()
+            do {
+                val input = remainingInputs.removeFirst()
+                val start = relationPartners.getOrPut(input.start) {
+                    cache.getOrAdd(relationPartnerRepository.findById(input.start))!!
+                }
+                val end = relationPartners.getOrPut(input.end) {
+                    cache.getOrAdd(relationPartnerRepository.findById(input.end))!!
+                }
+                if (authorizedStarts.add(input.start)) {
+                    checkRelationStartAuthorization(start, authorizationContext)
+                }
+                if (authorizedEnds.add(input.end)) {
+                    checkRelationEndAuthorization(end, authorizationContext)
+                }
+                val template = templates.getOrPut(input.template) {
+                    cache.getOrAdd(relationTemplateRepository.findById(input.template))!!
+                }
+                val relation = createRelation(input, start, end, template, cache)
+                graphUpdater.createRelation(relation)
+                relations += relation
+            } while (remainingInputs.isNotEmpty() && !graphUpdater.hasUpdatedAggregatedIssues)
+            createdRelations += graphUpdater.saveAll(relations, nodeRepository)
+        }
+        return createdRelations
+    }
+
+    /**
+     * Creates a new [Relation] based on the provided [input]
+     * Validates [start], [end] and [template], but does not check the authorization status
+     * Does neither save the created [Relation], nor update the graph
+     *
+     * @param input defines the [Relation]
      * @param start the start of the [Relation]
      * @param end the end of the [Relation]
-     * @param authorizationContext used to check for the required permission
-     * @throws IllegalArgumentException if the user is missing any of the required permissions
+     * @param template the template of the [Relation]
+     * @param cache used to load related nodes
+     * @return the created [Relation]
      */
-    private suspend fun checkRelationAuthorization(
+    private suspend fun createRelation(
+        input: CreateRelationInput,
         start: RelationPartner,
         end: RelationPartner,
-        authorizationContext: GropiusAuthorizationContext
+        template: RelationTemplate,
+        cache: NodeCache
+    ): Relation {
+        validateRelationStartAndEnd(start, end, template, cache)
+        val templatedFields = templatedNodeService.validateInitialTemplatedFields(template, input)
+        val relation = Relation(templatedFields)
+        relation.start(cache).value = start
+        relation.end(cache).value = end
+        input.startParts.ifPresent { parts ->
+            relation.startParts(cache) += getInterfaceParts(start, parts).map { cache.getOrAdd(it)!! }
+        }
+        input.endParts.ifPresent { parts ->
+            relation.endParts(cache) += getInterfaceParts(end, parts).map { cache.getOrAdd(it)!! }
+        }
+        templateService.validateTemplateUsage(template)
+        relation.template(cache).value = template
+        return relation
+    }
+
+    /**
+     * Checks that the user has the permission to relate from [start]
+     *
+     * @param start the start of the [Relation]
+     * @param authorizationContext used to check for the required permission
+     * @throws IllegalArgumentException if the user is missing the required permission
+     */
+    private suspend fun checkRelationStartAuthorization(
+        start: RelationPartner, authorizationContext: GropiusAuthorizationContext
     ) {
         checkPermission(
             start,
             Permission(ComponentPermission.RELATE_FROM_COMPONENT, authorizationContext),
             "use the specified start in Relations"
         )
+    }
+
+    /**
+     * Checks that the user has the permission to relate to [end]
+     *
+     * @param end the end of the [Relation]
+     * @param authorizationContext used to check for the required permission
+     * @throws IllegalArgumentException if the user is missing the required permission
+     */
+    private suspend fun checkRelationEndAuthorization(
+        end: RelationPartner, authorizationContext: GropiusAuthorizationContext
+    ) {
         checkPermission(
             end,
             Permission(NodePermission.READ, authorizationContext),
@@ -146,23 +224,24 @@ class RelationService(
      * @param start the start of the Relation
      * @param end the end of the Relation
      * @param template the template of the Relation
+     * @param cache used to load related nodes, if provided
      * @throws IllegalArgumentException if the combination is invalid
      */
     private suspend fun validateRelationStartAndEnd(
-        start: RelationPartner, end: RelationPartner, template: RelationTemplate
+        start: RelationPartner, end: RelationPartner, template: RelationTemplate, cache: NodeCache? = null
     ) {
-        val startTemplate = start.relationPartnerTemplate()
-        val endTemplate = end.relationPartnerTemplate()
-        if (template.relationConditions().none { startTemplate in it.from() && endTemplate in it.to() }) {
+        val startTemplate = start.relationPartnerTemplate(cache)
+        val endTemplate = end.relationPartnerTemplate(cache)
+        if (template.relationConditions(cache).none { startTemplate in it.from(cache) && endTemplate in it.to(cache) }) {
             throw IllegalArgumentException("No RelationCondition allows the chosen relationTemplate & start & end combination")
         }
         val startComponentVersion = if (start is Interface) {
-            start.interfaceDefinition().value.componentVersion().value
+            start.interfaceDefinition(cache).value.componentVersion(cache).value
         } else {
             start as ComponentVersion
         }
         val endComponentVersion = if (end is Interface) {
-            end.interfaceDefinition().value.componentVersion().value
+            end.interfaceDefinition(cache).value.componentVersion(cache).value
         } else {
             end as ComponentVersion
         }
