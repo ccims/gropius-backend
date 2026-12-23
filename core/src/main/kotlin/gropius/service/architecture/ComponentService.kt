@@ -67,7 +67,7 @@ class ComponentService(
         checkPermission(
             user, Permission(GlobalPermission.CAN_CREATE_COMPONENTS, authorizationContext), "create Components"
         )
-        return createComponentInternal(input, user)
+        return createComponentsInternal(listOf(input), user).single()
     }
 
     /**
@@ -86,19 +86,47 @@ class ComponentService(
         checkPermission(
             user, Permission(GlobalPermission.CAN_CREATE_COMPONENTS, authorizationContext), "create Components"
         )
-        return input.components.map { createComponentInternal(it, user) }
+        return createComponentsInternal(input.components, user)
     }
 
     /**
-     * Creates a new [Component] based on the provided [input]
+     * Creates new [Component]s based on the provided [inputs]
      * Does not check the authorization status
+     * All [Component]s are saved together, as they share [user], and each node instance can only be saved once
+     *
+     * @param inputs define the [Component]s
+     * @param user the user who created the [Component]s
+     * @return the saved created [Component]s, in the order of [inputs]
+     */
+    private suspend fun createComponentsInternal(
+        inputs: List<CreateComponentInput>, user: GropiusUser
+    ): List<Component> {
+        val templates = inputs.map { it.template }.distinct().associateWith { componentTemplateRepository.findById(it) }
+        val components = inputs.map { createComponentWithoutVersions(it, templates.getValue(it.template), user) }
+        val savedComponents = nodeRepository.saveAll(components).collectList().awaitSingle()
+        val updateContext = NodeBatchUpdateContext()
+        for ((component, input) in savedComponents.zip(inputs)) {
+            input.versions.ifPresent { versions ->
+                component.versions() += versions.map {
+                    componentVersionService.createComponentVersion(component, it, updateContext)
+                }
+            }
+        }
+        return updateContext.saveAll(savedComponents, nodeRepository)
+    }
+
+    /**
+     * Creates a new [Component] based on the provided [input], ignoring the versions
+     * Does not check the authorization status, does not save the created nodes
      *
      * @param input defines the [Component]
+     * @param template the template of the [Component]
      * @param user the user who created the [Component]
-     * @return the saved created [Component]
+     * @return the created [Component]
      */
-    private suspend fun createComponentInternal(input: CreateComponentInput, user: GropiusUser): Component {
-        val template = componentTemplateRepository.findById(input.template)
+    private suspend fun createComponentWithoutVersions(
+        input: CreateComponentInput, template: ComponentTemplate, user: GropiusUser
+    ): Component {
         val templatedFields = templatedNodeService.validateInitialTemplatedFields(template, input)
         val component = Component(input.name, input.description, input.repositoryURL, templatedFields)
         templateService.validateTemplateUsage(template)
@@ -109,14 +137,7 @@ class ComponentService(
             }
         }
         componentPermissionService.createDefaultPermission(user, component)
-        val savedComponent = nodeRepository.save(component).awaitSingle()
-        val updateContext = NodeBatchUpdateContext()
-        input.versions.ifPresent { inputs ->
-            savedComponent.versions() += inputs.map {
-                componentVersionService.createComponentVersion(savedComponent, it, updateContext)
-            }
-        }
-        return updateContext.save(savedComponent, nodeRepository)
+        return component
     }
 
     /**
