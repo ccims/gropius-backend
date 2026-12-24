@@ -16,8 +16,9 @@ interface BlobStore {
      * Stores [content] under [key], replacing what is there. Readers see the old or the new content, never a part.
      *
      * @param size the exact number of bytes in [content]
+     * @param token kept with the content, see [AttachmentObjects.uploadToken]
      */
-    suspend fun put(key: String, contentType: String, size: Long, content: Flow<ByteBuffer>)
+    suspend fun put(key: String, contentType: String, size: Long, content: Flow<ByteBuffer>, token: String? = null)
 
     /**
      * The content, or `null` if there is none. It is only requested when the flow is collected, at most once: a [Blob] that
@@ -32,6 +33,6 @@ interface BlobStore {
     fun list(prefix: String): Flow<BlobEntry>
 }
 
-class Blob(val size: Long, val content: Flow<ByteBuffer>)
+class Blob(val size: Long, val token: String?, val content: Flow<ByteBuffer>)
 
 data class BlobEntry(val key: String, val size: Long, val lastModified: Instant)

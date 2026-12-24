@@ -70,13 +70,16 @@ class S3BlobStore(private val properties: AttachmentStorageProperties.S3) : Blob
     private var bucketExists = false
     private val creation = Mutex()
 
-    override suspend fun put(key: String, contentType: String, size: Long, content: Flow<ByteBuffer>) {
+    override suspend fun put(key: String, contentType: String, size: Long, content: Flow<ByteBuffer>, token: String?) {
         requireBlobKey(key)
         storage {
             ensureBucket()
             try {
                 client.putObject(
-                    { it.bucket(bucket).key(key).contentType(contentType).contentLength(size) },
+                    {
+                        it.bucket(bucket).key(key).contentType(contentType).contentLength(size)
+                        if (token != null) it.metadata(mapOf(TOKEN to token))
+                    },
                     AsyncRequestBody.fromPublisher(content.exactly(size).asPublisher())
                 ).await()
             } catch (e: S3Exception) {
@@ -88,16 +91,19 @@ class S3BlobStore(private val properties: AttachmentStorageProperties.S3) : Blob
 
     override suspend fun get(key: String): Blob? {
         requireBlobKey(key)
-        val size = storage {
+        val head = storage {
             try {
-                client.headObject { it.bucket(bucket).key(key) }.await().contentLength()
+                client.headObject { it.bucket(bucket).key(key) }.await()
             } catch (e: S3Exception) {
                 // without a body there is no error code
                 if (e.statusCode() == 404) return null
                 throw e
             }
         }
-        return Blob(size, content(key, size).catch { throw if (it is AttachmentException) it else storageUnavailable(it) })
+        val size = head.contentLength()
+        // names of metadata are case-insensitive, and some products change them
+        val token = head.metadata().entries.firstOrNull { it.key.equals(TOKEN, ignoreCase = true) }?.value
+        return Blob(size, token, content(key, size).catch { throw if (it is AttachmentException) it else storageUnavailable(it) })
     }
 
     /** Requested when it is collected: content that nobody reads must not hold a connection */
@@ -173,5 +179,8 @@ class S3BlobStore(private val properties: AttachmentStorageProperties.S3) : Blob
 
     private companion object {
         const val MAX_CONNECTIONS = 128
+
+        /** Name of the metadata, sent as `x-amz-meta-gropius-token` */
+        const val TOKEN = "gropius-token"
     }
 }

@@ -110,7 +110,7 @@ class SyncCommentLinkInput(
     """A change coming from the IMS. `type` selects which of the optional fields are used:
     title: title; body: body; state: open; labelAdded: name, color, description; labelRemoved: name;
     assigneeAdded / assigneeRemoved: assigneeImsUserId; commentAdded: body, origin, link;
-    commentEdited: commentId, body; commentDeleted: commentId.
+    commentEdited: commentId, body; commentDeleted: commentId. With body also attachmentIds.
     Cohort sync: template: templateId, typeId, stateId, fields; type: typeId; issueState: stateId; priority: priorityId;
     field: name, value; trackableAdded / trackableRemoved: trackableId; assignmentAdded: key, userId, typeId;
     assignmentTypeChanged: assignmentId, typeId; assignmentRemoved: assignmentId; relationAdded: key, targetIssueId,
@@ -155,7 +155,12 @@ class SyncIncomingChangeInput(
     val userId: String? = null,
     val assignmentId: String? = null,
     val targetIssueId: String? = null,
-    val relationId: String? = null
+    val relationId: String? = null,
+    @GraphQLDescription(
+        """body, commentAdded, commentEdited: ids of the attachments the sync itself wrote into this body in place of an
+        address of the tracker. Only these, and those that belong to the issue already, can be used by the text."""
+    )
+    val attachmentIds: List<String>? = null
 )
 
 @GraphQLDescription("A native issue to import with its history")
@@ -193,7 +198,9 @@ class SyncImportIssueInput(
     val priorityId: String? = null,
     @GraphQLDescription("Templated field values (field name -> value); missing fields are null")
     @GraphQLType("JSON")
-    val fields: Any? = null
+    val fields: Any? = null,
+    @GraphQLDescription("As in SyncIncomingChangeInput, for body")
+    val attachmentIds: List<String>? = null
 )
 
 @GraphQLDescription("A native IMS account")

@@ -59,6 +59,9 @@ object AttachmentGraph {
     /** Single nodes with the property `key`: `objects` (state of the clean-up) and `limits` (only a lock) */
     const val CLEANUP = "AttachmentCleanup"
 
+    /** Property `id`: a token this database gave to uploads, and does not use any more */
+    const val TOKEN = "AttachmentToken"
+
     /** An object in the storage without an Attachment, and since when it is known to be one */
     const val UNKNOWN_OBJECT = "AttachmentUnknownObject"
 

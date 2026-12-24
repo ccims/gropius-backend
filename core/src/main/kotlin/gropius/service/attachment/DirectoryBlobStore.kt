@@ -19,22 +19,29 @@ import java.nio.file.StandardOpenOption.WRITE
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
+import kotlin.io.path.createParentDirectories
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.name
+import kotlin.io.path.readText
 import kotlin.io.path.relativeTo
+import kotlin.io.path.writeText
 import kotlin.streams.asSequence
 
 /**
  * [BlobStore] in a directory, for tests, the lab and small installations. The key is the relative path of the file.
- * Files are written to `.tmp` first and then moved, so readers never see a part.
+ * Files are written to `.tmp` first and then moved, so readers never see a part. The token of a file is in a file with the
+ * same path below `.token`, written before it.
  *
  * @param root the directory, created if necessary
  */
 class DirectoryBlobStore(private val root: Path) : BlobStore {
 
     private val temporary = root.resolve(".tmp")
+    private val tokens = root.resolve(".token")
 
-    override suspend fun put(key: String, contentType: String, size: Long, content: Flow<ByteBuffer>) = io(key) { target ->
+    override suspend fun put(
+        key: String, contentType: String, size: Long, content: Flow<ByteBuffer>, token: String?
+    ) = io(key) { target ->
         Files.createDirectories(temporary)
         Files.createDirectories(target.parent)
         val file = temporary.resolve(UUID.randomUUID().toString())
@@ -43,6 +50,8 @@ class DirectoryBlobStore(private val root: Path) : BlobStore {
                 content.exactly(size).collect { while (it.hasRemaining()) channel.write(it) }
                 channel.force(true)
             }
+            val tokenFile = tokens.resolve(key)
+            if (token == null) tokenFile.deleteIfExists() else tokenFile.createParentDirectories().writeText(token)
             Files.move(file, target, ATOMIC_MOVE, REPLACE_EXISTING)
         } finally {
             file.deleteIfExists()
@@ -56,17 +65,25 @@ class DirectoryBlobStore(private val root: Path) : BlobStore {
         } catch (_: NoSuchFileException) {
             return@io null
         }
-        Blob(size, path.readFlow().catch { throw storageUnavailable(it) })
+        val token = try {
+            tokens.resolve(key).readText()
+        } catch (_: NoSuchFileException) {
+            null
+        }
+        Blob(size, token, path.readFlow().catch { throw storageUnavailable(it) })
     }
 
-    override suspend fun delete(key: String): Unit = io(key) { it.deleteIfExists() }
+    override suspend fun delete(key: String): Unit = io(key) {
+        it.deleteIfExists()
+        tokens.resolve(key).deleteIfExists()
+    }
 
     override fun list(prefix: String): Flow<BlobEntry> = flow {
         if (!Files.isDirectory(root)) return@flow
         removeStaleTemporaryFiles()
         Files.walk(root).use { paths ->
             for (path in paths.asSequence()) {
-                if (path.startsWith(temporary) || !Files.isRegularFile(path)) continue
+                if (path.startsWith(temporary) || path.startsWith(tokens) || !Files.isRegularFile(path)) continue
                 val key = path.relativeTo(root).joinToString("/") { it.name }
                 if (!key.startsWith(prefix)) continue
                 try {

@@ -50,8 +50,17 @@ sealed interface AttachmentWriter {
     /** May bind own uploads and what the user can read */
     class User(val context: GropiusAuthorizationContext) : AttachmentWriter
 
-    /** May bind only attachments whose file is on the tracker of this IMSProject, or that belong to the issue already */
-    class Sync(val imsProjectId: String) : AttachmentWriter
+    /**
+     * May bind only attachments that belong to the issue already, or that the sync itself wrote into the text in place of an
+     * address and whose file is on the tracker of this IMSProject. An id alone proves nothing, because anybody can type one
+     * on the tracker, and the sync changes a text after it has looked for such ids.
+     *
+     * @param body ids the sync wrote into the body of the issue in this transaction
+     * @param comments the same for comments, by their id
+     */
+    class Sync(
+        val imsProjectId: String, val body: Collection<String>, val comments: Map<String, Collection<String>>
+    ) : AttachmentWriter
 }
 
 data class AttachmentLimits(val maxBytes: Long, val contentTypes: List<String>, val publicUrl: String?)

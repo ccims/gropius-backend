@@ -307,6 +307,63 @@ class AttachmentSyncTest : AttachmentSyncTestBase() {
         assertEquals(setOf<Any?>(issue), issuesOf(id))
     }
 
+    /**
+     * The sync looks for typed ids in the raw text of the tracker, and removes markers and invisible characters afterwards.
+     * So an id can be in a text although the sync knows nothing about it. The project has the image, so only the list counts.
+     */
+    @Test
+    fun `an id the sync did not translate binds nothing`() {
+        val tracker = tracker()
+        val component = createComponent(tracker.fixture.projectId)
+        cypher("MATCH (p:IMSProject {id: \$p}), (t:Trackable {id: \$t}) CREATE (p)-[:SYNC_SCOPE]->(t)", "p" to tracker.project, "t" to component)
+        val reader = createUser().also { grantComponent(component, it, "READ") }
+        val home = tracker.import("x")
+        val (id, other) = List(2) { tracker.registerNew() }
+        tracker.apply(home, tracker.comment(image(id) + image(other)))
+        fun Map<String, Any?>.saying(ids: List<String>?) = if (ids == null) this - "attachmentIds" else this + ("attachmentIds" to ids)
+        fun issue(text: String, ids: List<String>?) = tracker.import(text, trackables = listOf(component), translated = ids)
+        fun change(type: String, at: String, vararg more: Pair<String, Any?>) = tracker.change(type, "${at}T00:00:00Z", *more)
+
+        for (said in listOf(null, emptyList(), listOf(other), listOf("x"))) {
+            issue(image(id), said)
+            tracker.import("x", listOf(tracker.comment(image(id)).saying(said)), listOf(component))
+            val issue = issue("x", null)
+            val comment = tracker.apply(
+                issue, change("body", "2021-01-01", "body" to image(id)).saying(said), tracker.comment(image(id)).saying(said), tracker.comment("x")
+            ).last()
+            tracker.apply(issue, change("commentEdited", "2021-01-01", "commentId" to comment, "body" to image(id)).saying(said))
+            assertEquals(setOf<Any?>(home), issuesOf(id), "$said")
+            assertEquals(404, status(reader, id))
+        }
+
+        // each list is only for its own text, and only for the version that is kept
+        val issue = issue("x", listOf(id))
+        val comment = tracker.apply(issue, tracker.comment(image(other)).saying(listOf(id)), tracker.comment(image(id)).saying(listOf(other)), tracker.comment("x")).last()
+        tracker.apply(
+            issue, change("commentEdited", "2022-01-02", "commentId" to comment, "body" to "${image(id)} new").saying(null),
+            change("commentEdited", "2022-01-01", "commentId" to comment, "body" to image(id))
+        )
+        tracker.apply(issue, change("commentEdited", "2021-06-01", "commentId" to comment, "body" to image(id)))
+        assertEquals(listOf(setOf<Any?>(home), setOf<Any?>(home)), listOf(id, other).map(::issuesOf))
+
+        // every write can say it
+        val said = listOf(
+            issue(image(id), listOf(id)), tracker.import("x", listOf(tracker.comment(image(id))), listOf(component)),
+            issue("x", null).also { tracker.apply(it, change("body", "2021-01-01", "body" to image(id))) },
+            issue("x", null).also { tracker.apply(it, tracker.comment(image(id))) },
+            issue("x", null).also {
+                val edited = tracker.apply(it, tracker.comment("x")).single()
+                tracker.apply(it, change("commentEdited", "2021-01-01", "commentId" to edited, "body" to image(id)))
+            },
+            tracker.import("x", listOf(change("body", "2021-01-01", "body" to image(id))), listOf(component))
+        )
+        assertEquals(said.toSet<Any?>() + home, issuesOf(id))
+        assertEquals(409, status(reader, id))
+        // where it belongs already, it needs no list
+        tracker.apply(said[0], tracker.comment("again ${image(id)}").saying(null))
+        assertEquals(2, cypher("MATCH (:Issue {id: \$i})-[:BODY|ISSUE_COMMENT]->()-[r:ATTACHMENT_REFERENCE {allowed: true}]->() RETURN r", "i" to said[0]).size)
+    }
+
     @Test
     fun `an image moves within its issue, whether or not it was uploaded`() {
         val tracker = tracker()

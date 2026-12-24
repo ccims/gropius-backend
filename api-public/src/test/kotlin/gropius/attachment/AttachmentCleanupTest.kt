@@ -156,7 +156,8 @@ class AttachmentCleanupTest : AttachmentTestBase() {
         val after = upload(user)
         for (image in listOf(before, after)) cypher("MATCH (a:Attachment {id: \$id}) SET a.state = 'PENDING'", "id" to image.id)
         val unknown = Image(UUID.randomUUID().toString(), png())
-        runBlocking { blobs.put(AttachmentService.key(unknown.id), "image/png", 3, byteArrayOf(1, 2, 3).asFlow()) }
+        cypher("MERGE (:AttachmentToken {id: 'own'})")
+        runBlocking { blobs.put(AttachmentService.key(unknown.id), "image/png", 3, byteArrayOf(1, 2, 3).asFlow(), "own") }
         assertEquals(409, status(user, after))
         cleanUpAfter(Duration.ofMinutes(59))
         assertEquals(listOf(PENDING, PENDING), listOf(before, after).map(::state))
@@ -241,7 +242,7 @@ class AttachmentCleanupTest : AttachmentTestBase() {
         val issue = createIssue(user, "x", createProject(user))
         fun syncWrites(text: String) {
             cypher("MATCH (i:Issue {id: \$id})-[:BODY]->(b) SET i.bodyBody = \$text, b.bodyProvenanceKind = 'IMPORTED'", "id" to issue.id, "text" to text)
-            runBlocking { attachmentService.bind(issueRepository.findById(issue.id).awaitSingle(), AttachmentWriter.Sync(project)) }
+            runBlocking { attachmentService.bind(issueRepository.findById(issue.id).awaitSingle(), AttachmentWriter.Sync(project, listOf(image.id), emptyMap())) }
         }
         syncWrites(image.markdown)
         assertEquals(200, status(user, image))

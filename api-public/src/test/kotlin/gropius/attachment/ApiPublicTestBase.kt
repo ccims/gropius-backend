@@ -75,9 +75,9 @@ abstract class ApiPublicTestBase {
         @Volatile
         var onPut: suspend (Boolean) -> Unit = {}
 
-        override suspend fun put(key: String, contentType: String, size: Long, content: Flow<ByteBuffer>) {
+        override suspend fun put(key: String, contentType: String, size: Long, content: Flow<ByteBuffer>, token: String?) {
             onPut(false)
-            real.put(key, contentType, size, content)
+            real.put(key, contentType, size, content, token)
             onPut(true)
         }
     }

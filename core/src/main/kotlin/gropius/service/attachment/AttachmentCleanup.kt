@@ -46,7 +46,7 @@ class AttachmentCleanup(
      */
     suspend fun run(now: OffsetDateTime = OffsetDateTime.now()) {
         val blobs = blobs ?: return
-        if (!objects.belongToDatabase(blobs, now)) return
+        if (!objects.belongToDatabase(blobs, now) || !objects.checkUnknown(blobs, now)) return
         deleteLinksOfDeletedProjects()
         markBindings(now)
         markAttachments(now)
@@ -54,7 +54,6 @@ class AttachmentCleanup(
         removeAttachments(now)
         deleteObjects(blobs)
         deleteNodes(now)
-        objects.removeUnknown(blobs, now)
     }
 
     /**

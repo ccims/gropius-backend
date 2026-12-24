@@ -73,7 +73,8 @@ private fun fieldNameOf(item: TimelineItem): String? = when (item) {
  * stored unchanged; a batch is applied in timestamp order (input order on ties, template changes first).
  * Template changes are never back-dated (see [changeTemplate]). Every item created is IMPORTED (assumption P).
  *
- * Images in the written texts are bound to the issue in the same transaction, as far as the IMSProject may use them.
+ * Images in the written texts are bound to the issue in the same transaction, as far as the IMSProject may use them: each
+ * change of a text says which of the ids in it the sync has translated from an address (`attachmentIds`).
  *
  * All writes allocate the change sequence first (see [SyncChangeService]), which serializes writing transactions.
  */
@@ -207,7 +208,9 @@ class SyncIssueService(
         } else {
             BatchResult()
         }
-        attachments.bind(saved, AttachmentWriter.Sync(projectId))
+        attachments.bind(
+            saved, AttachmentWriter.Sync(projectId, created.bodyAttachments ?: input.attachmentIds.orEmpty(), created.commentAttachments)
+        )
         return SyncImportIssueResult(
             issueId, link, created.comments, existed = false, created.assignments, created.relations
         )
@@ -281,7 +284,9 @@ class SyncIssueService(
             ?: throw IllegalArgumentException("Issue $issueId not found")
         access.checkIssueInScope(issue, ctx)
         val created = applyInternal(issue, ctx, changes)
-        attachments.bind(issue, AttachmentWriter.Sync(projectId))
+        attachments.bind(
+            issue, AttachmentWriter.Sync(projectId, created.bodyAttachments.orEmpty(), created.commentAttachments)
+        )
         return SyncApplyChangesResult(
             created.comments, snapshots.issueSequence(issueId) ?: 0, created.assignments, created.relations
         )
@@ -289,11 +294,16 @@ class SyncIssueService(
 
     /**
      * Ids created (or found by key / native id) by a batch, by change index
+     *
+     * @param bodyAttachments `attachmentIds` of the change that wrote the current body, null if none did
+     * @param commentAttachments the same for comments, by their id
      */
     private class BatchResult(
         val comments: List<SyncIndexedId> = emptyList(),
         val assignments: List<SyncIndexedId> = emptyList(),
-        val relations: List<SyncIndexedId> = emptyList()
+        val relations: List<SyncIndexedId> = emptyList(),
+        val bodyAttachments: List<String>? = null,
+        val commentAttachments: Map<String, List<String>> = emptyMap()
     )
 
     /**
@@ -388,6 +398,8 @@ class SyncIssueService(
         val updateContext = NodeBatchUpdateContext()
         val result = mutableListOf<SyncIndexedId>()
         val newComments = mutableListOf<Triple<Int, IssueComment, SyncIncomingChangeInput>>()
+        var bodyAttachments: List<String>? = null
+        val commentAttachments = mutableMapOf<String, List<String>>()
         val labelCache = mutableMapOf<String, Label>()
         var ghost: User? = null
 
@@ -417,6 +429,7 @@ class SyncIssueService(
                         body.bodyLastEditedAt = at
                         body.bodyLastEditedBy().value = actor
                         setBodyProvenance(body, prov)
+                        bodyAttachments = change.attachmentIds.orEmpty()
                     }
                     touch(body, actor, at)
                     touchIssue(issue, actor, at)
@@ -489,6 +502,7 @@ class SyncIssueService(
                         comment.bodyLastEditedAt = at
                         comment.bodyLastEditedBy().value = actor
                         setBodyProvenance(comment, prov)
+                        commentAttachments[comment.rawId!!] = change.attachmentIds.orEmpty()
                     }
                     touch(comment, actor, at)
                     touchIssue(issue, actor, at)
@@ -547,6 +561,7 @@ class SyncIssueService(
                 RETURN c.id AS id ORDER BY c.createdAt DESC LIMIT 1
                 """.trimIndent(), mapOf("issueId" to saved.rawId, "origin" to comment.origin)
             ).first()["id"] as String
+            commentAttachments[commentId] = change.attachmentIds.orEmpty()
             val link = change.link!!
             store.upsertLink(
                 LinkData(
@@ -582,7 +597,8 @@ class SyncIssueService(
             saved.rawId!!, ctx, batch.newRelations, Issue.TIMELINE, "IssueRelation"
         )
         return BatchResult(
-            result.sortedBy { it.index }, assignments.sortedBy { it.index }, relations.sortedBy { it.index }
+            result.sortedBy { it.index }, assignments.sortedBy { it.index }, relations.sortedBy { it.index },
+            bodyAttachments, commentAttachments
         )
     }
 

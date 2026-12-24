@@ -2,6 +2,9 @@ package gropius.attachment
 
 import gropius.model.attachment.AttachmentState.REMOVED
 import gropius.model.attachment.AttachmentState.STORED
+import gropius.service.attachment.AttachmentError
+import gropius.service.attachment.AttachmentException
+import gropius.service.attachment.AttachmentObjects
 import gropius.service.attachment.AttachmentService
 import gropius.service.attachment.AttachmentStorageProperties
 import kotlinx.coroutines.flow.toList
@@ -12,11 +15,13 @@ import org.springframework.boot.test.system.CapturedOutput
 import org.springframework.boot.test.system.OutputCaptureExtension
 import org.springframework.test.util.ReflectionTestUtils
 import java.time.Duration
+import java.time.OffsetDateTime
 import java.util.UUID
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
@@ -27,6 +32,9 @@ class AttachmentRestoreTest : AttachmentTestBase() {
 
     @Autowired
     lateinit var properties: AttachmentStorageProperties
+
+    @Autowired
+    lateinit var attachmentObjects: AttachmentObjects
 
     private val day = Duration.ofDays(1)
 
@@ -61,6 +69,14 @@ class AttachmentRestoreTest : AttachmentTestBase() {
 
     private fun setMarker(text: String) = runBlocking { blobs.put(MARKER, "text/plain", text.length.toLong(), text.toByteArray().asFlow()) }
 
+    /** An object without an attachment; by default this database wrote it, and lost the node */
+    private fun putUnknown(token: String? = "own"): String {
+        cypher("MERGE (:AttachmentToken {id: 'own'})")
+        val id = UUID.randomUUID().toString()
+        runBlocking { blobs.put(AttachmentService.key(id), "image/png", 3, byteArrayOf(1, 2, 3).asFlow(), token) }
+        return id
+    }
+
     /** Runs the clean-up for weeks; an unused upload and every object have to stay */
     private fun assertNothingIsRemoved(output: CapturedOutput) {
         val before = objects()
@@ -76,8 +92,7 @@ class AttachmentRestoreTest : AttachmentTestBase() {
     /** The admin confirms that it is meant to be like this: the clean-up works again, and still waits for unknown objects */
     private fun assertConfirmed(output: CapturedOutput) {
         val unused = upload(createUser())
-        val unknown = UUID.randomUUID().toString()
-        runBlocking { blobs.put(AttachmentService.key(unknown), "image/png", 3, byteArrayOf(1, 2, 3).asFlow()) }
+        val unknown = putUnknown()
         cleanUpAfter(Duration.ZERO)
         val code = codes(output).last()
         confirm("wrong")
@@ -158,8 +173,7 @@ class AttachmentRestoreTest : AttachmentTestBase() {
 
     @Test
     fun `a storage with many unknown objects is left alone`(output: CapturedOutput) {
-        val unknown = List(maxOf(30, objects().size)) { UUID.randomUUID().toString() }
-        for (id in unknown) runBlocking { blobs.put(AttachmentService.key(id), "image/png", 3, byteArrayOf(1, 2, 3).asFlow()) }
+        val unknown = List(maxOf(30, objects().size)) { putUnknown() }
         for (days in listOf(2L, 10, 18)) cleanUpAfter(day.multipliedBy(days))
         assertTrue(objects().containsAll(unknown))
         assertEquals(3, codes(output).size)
@@ -179,12 +193,109 @@ class AttachmentRestoreTest : AttachmentTestBase() {
     fun `an object that is known again stays`() {
         val user = createUser()
         val image = upload(user).also { createIssue(user, it.markdown, createProject(user)) }
+        cypher("MERGE (:AttachmentToken {id: \$t})", "t" to runBlocking { blobs.get(AttachmentService.key(image.id))!!.token })
         cypher("MATCH (a:Attachment {id: \$id}) SET a:Hidden REMOVE a:Attachment", "id" to image.id)
         cleanUpAfter(day.multipliedBy(2))
+        assertEquals(1, cypher("MATCH (u:AttachmentUnknownObject {id: \$id}) RETURN u", "id" to image.id).size)
         cypher("MATCH (a:Hidden) SET a:Attachment REMOVE a:Hidden")
         cleanUpAfter(day.multipliedBy(10))
         assertTrue(objectExists(image.id))
         assertEquals(0, cypher("MATCH (u:AttachmentUnknownObject {id: \$id}) RETURN u", "id" to image.id).size)
+    }
+
+    /**
+     * Production goes on with the same bucket while a fresh copy of its database runs the clean-up. All it uploads carries a
+     * token the copy cannot know, even right after the copy was made.
+     */
+    @Test
+    fun `a copy of the database deletes nothing of the original`(output: CapturedOutput) {
+        val user = createUser()
+        val draft = upload(user)
+        val images = mutableListOf<Image>()
+        try {
+            for (day in 1..12) {
+                images += List(15) { upload(if (it == 0) user else createUser()) }
+                // the copy does not know them
+                cypher("MATCH (a:Attachment) WHERE a.id IN \$ids SET a:Hidden REMOVE a:Attachment", "ids" to images.map { it.id })
+                cleanUpAfter(this.day.multipliedBy(day.toLong()))
+            }
+            cleanUpAfter(day.multipliedBy(30))
+            assertEquals(emptyList(), images.filterNot { objectExists(it.id) }.map { it.id })
+            // the original may use in a text by now what is unused in the copy
+            assertEquals(STORED, state(draft))
+            assertTrue(objectExists(draft.id))
+            assertEquals(13, codes(output).size)
+            // even if somebody confirms it by mistake
+            confirm(codes(output).last())
+            cleanUpAfter(day.multipliedBy(31))
+            confirm(null)
+            cleanUpAfter(day.multipliedBy(50))
+            assertEquals(emptyList(), images.filterNot { objectExists(it.id) }.map { it.id })
+        } finally {
+            cypher("MATCH (a:Hidden) SET a:Attachment REMOVE a:Hidden")
+        }
+    }
+
+    @Test
+    fun `unknown objects that become more every day are noticed`(output: CapturedOutput) {
+        val unknown = mutableListOf<String>()
+        for (day in 1..12) {
+            unknown += List(maxOf(15, objects().size / 10)) { putUnknown() }
+            cleanUpAfter(this.day.multipliedBy(day.toLong()))
+        }
+        assertTrue(codes(output).isNotEmpty())
+        assertTrue(objects().containsAll(unknown))
+    }
+
+    @Test
+    fun `one object of another database is enough to stop`(output: CapturedOutput) {
+        val unused = upload(createUser())
+        val foreign = listOf(putUnknown("other"), putUnknown(null))
+        for (days in listOf(2L, 9, 18)) cleanUpAfter(day.multipliedBy(days))
+        assertEquals(STORED, state(unused))
+        assertEquals(3, codes(output).size)
+        confirm(codes(output).last())
+        cleanUpAfter(day.multipliedBy(18))
+        assertEquals(REMOVED, state(unused))
+        confirm(null)
+        cleanUpAfter(day.multipliedBy(40))
+        assertTrue(objects().containsAll(foreign), "nobody can tell what they are")
+        assertEquals(3, codes(output).size)
+    }
+
+    @Test
+    fun `the token of an upload is unknown to the database until it is not used any more`() {
+        fun known(token: String) = cypher("MATCH (t:AttachmentToken {id: \$t}) RETURN t", "t" to token).isNotEmpty()
+        val image = upload(createUser())
+        val token = runBlocking { blobs.get(AttachmentService.key(image.id)) }!!.token!!
+        assertFalse(known(token))
+        assertEquals(token, runBlocking { attachmentObjects.uploadToken() })
+        val next = runBlocking { attachmentObjects.uploadToken(OffsetDateTime.now().plusDays(2)) }
+        assertNotEquals(token, next)
+        assertEquals(listOf(true, false), listOf(token, next).map(::known))
+    }
+
+    @Test
+    fun `a mark that could not be written the first time is written later`(output: CapturedOutput) {
+        val unused = upload(createUser())
+        forget()
+        blobs.onPut = { throw AttachmentException(AttachmentError.STORAGE_UNAVAILABLE, "gone") }
+        assertFailsWith<AttachmentException> { cleanUpAfter(Duration.ZERO) }
+        blobs.onPut = {}
+        // but not if the storage looks like another one
+        val unknown = List(maxOf(30, objects().size)) { putUnknown() }
+        cleanUpAfter(Duration.ZERO)
+        assertEquals(1, codes(output).size)
+        for (id in unknown) runBlocking { blobs.delete(AttachmentService.key(id)) }
+        cleanUpAfter(Duration.ZERO)
+        assertTrue(marker().isNotEmpty())
+        cleanUpAfter(day.multipliedBy(8))
+        assertEquals(REMOVED, state(unused))
+        assertEquals(1, codes(output).size)
+        // later it means that the storage was exchanged
+        runBlocking { blobs.delete(MARKER) }
+        cleanUpAfter(day.multipliedBy(8))
+        assertEquals(2, codes(output).size)
     }
 
     private companion object {

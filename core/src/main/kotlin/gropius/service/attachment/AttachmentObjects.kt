@@ -1,9 +1,12 @@
 package gropius.service.attachment
 
 import gropius.model.attachment.AttachmentGraph.CLEANUP
+import gropius.model.attachment.AttachmentGraph.TOKEN
 import gropius.model.attachment.AttachmentGraph.UNKNOWN_OBJECT
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Component
 import java.nio.ByteBuffer
@@ -13,15 +16,18 @@ import java.time.OffsetDateTime
 import java.util.UUID
 
 /**
- * Keeps the clean-up from deleting images with the wrong database: an empty one, one of another installation, or one that
- * was restored from a backup (or a storage for which that is true).
+ * Keeps the clean-up from deleting images with the wrong database: an empty one, one of another installation, one that was
+ * restored from a backup (or a storage for which that is true), or a copy that runs beside the original.
  *
- * Database and storage both have a mark, `<installation id>:<token>`. The token changes about hourly, so that an older
- * copy of either side is recognised as well. If the marks do not fit, or if a large part of the storage is unknown to the
- * database, nothing is deleted until an admin confirms that this is right, with the code in the log.
+ * - Database and storage both have a mark, `<installation id>:<token>`. The token changes about hourly, so that an older
+ *   copy of either side is recognised as well.
+ * - Every object has a token that says which database wrote it, see [uploadToken]. Only its own are ever deleted without a node.
  *
- * `(:AttachmentCleanup {key: 'objects', installationId, token, nextToken, changedAt, lastRun})`,
- * `(:AttachmentUnknownObject {id, since})`
+ * If the marks do not fit, if another database wrote something, or if a large part of the storage is unknown to the
+ * database, nothing at all is deleted until an admin confirms that this is right, with the code in the log.
+ *
+ * `(:AttachmentCleanup {key: 'objects', installationId, token, nextToken, changedAt, lastRun})`, `(:AttachmentToken {id})`,
+ * `(:AttachmentUnknownObject {id, since, token, confirmed})`
  *
  * @param database used for all queries
  * @param properties used to get the confirmation of the admin
@@ -41,7 +47,28 @@ class AttachmentObjects(
     }
 
     private class Unknown(val ids: Set<String>, val total: Int) {
-        val isAll get() = total > 0 && ids.size == total
+        val isFew get() = !isLarge(ids.size, total) && (total == 0 || ids.size < total)
+    }
+
+    private class UploadToken(val id: String, val since: OffsetDateTime)
+
+    private val tokenLock = Mutex()
+    private var uploadToken: UploadToken? = null
+
+    /**
+     * A random token to be stored with an object, whose attachment has to be saved before this is called.
+     *
+     * This instance uses it for a day. Only when it has stopped to, the database gets to know the token. So whatever is
+     * uploaded after the database was copied has a token that the copy does not know, however old the copy is, and
+     * everything uploaded before with a token it knows also has its attachment there.
+     */
+    suspend fun uploadToken(now: OffsetDateTime = OffsetDateTime.now()): String = tokenLock.withLock {
+        val current = uploadToken
+        if (current != null) {
+            if (current.since > now - UPLOAD_TOKEN_USE) return current.id
+            database.transaction { database.query("MERGE (:$TOKEN {id: ${'$'}id})", "id" to current.id) }
+        }
+        UploadToken(UUID.randomUUID().toString(), now).also { uploadToken = it }.id
     }
 
     /**
@@ -61,15 +88,19 @@ class AttachmentObjects(
             return true
         }
         var content = ""
-        val reason = when {
-            own == null && mark == null -> {
-                val unknown = findUnknown(blobs)
-                if (!unknown.isAll && !isLarge(unknown.ids.size, unknown.total)) {
-                    return adopt(blobs, null, null, now)
-                }
-                content = unknown.ids.sorted().joinToString()
-                "the storage has ${unknown.total} images, ${unknown.ids.size} of them unknown to the database, and neither has an installation id"
+        // the first time, or the first time failed before the storage got its mark: both tokens are different later
+        if (mark == null && (own == null || own.token == own.next)) {
+            val unknown = findUnknown(blobs)
+            if (unknown.isFew) {
+                if (own == null) return adopt(blobs, null, null, now)
+                writeMark(blobs, Mark(own.installation, own.next))
+                return true
             }
+            content = unknown.ids.sorted().joinToString()
+        }
+        val reason = when {
+            own == null && mark == null ->
+                "the storage and the database have no installation id, and most images in the storage are unknown to the database"
 
             own == null -> "the database has no installation id, but the storage has one: the database is empty or the wrong one"
             mark == null -> "the storage has no installation id, but the database has one: the storage is empty or the wrong one"
@@ -81,45 +112,63 @@ class AttachmentObjects(
     }
 
     /**
-     * Once a day, by one instance: objects without a node, left behind by a crash. They are only noted at first, and
-     * deleted if they are still unknown after [KEEP]. Ids are never used again, and a node is created before its object.
+     * Looks once a day for objects without a node, which reads the names of all objects. Left behind by a crash, they are
+     * only noted at first, and deleted if they are still unknown after [KEEP] and this database wrote them.
+     *
+     * Several instances may do this at the same time.
+     *
+     * @return whether the clean-up may remove anything. If not, the reason is in the log, and the next run looks again.
      */
-    suspend fun removeUnknown(blobs: BlobStore, now: OffsetDateTime) {
-        if (!claimSearch(now)) return
+    suspend fun checkUnknown(blobs: BlobStore, now: OffsetDateTime): Boolean {
+        val isDone = database.query(
+            "MATCH (c:$CLEANUP {key: 'objects'}) WHERE c.lastRun >= ${'$'}after RETURN c.key", "after" to now - SEARCH_INTERVAL
+        ).isNotEmpty()
+        if (isDone) return true
         val unknown = findUnknown(blobs)
-        val noted = database.query("MATCH (u:$UNKNOWN_OBJECT) RETURN u.id AS id, u.since < ${'$'}before AS due", "before" to now - KEEP)
-            .associate { it["id"] as String to it["due"] as Boolean }
-        val new = unknown.ids - noted.keys
-        if (isLarge(new.size, unknown.total)) {
-            val reason = "the database does not know ${new.size} of the ${unknown.total} images in the storage"
-            if (!isConfirmed(reason, new.sorted().joinToString())) {
-                database.query("MATCH (c:$CLEANUP {key: 'objects'}) REMOVE c.lastRun")
-                return
-            }
+        val noted = database.query("MATCH (u:$UNKNOWN_OBJECT) RETURN u {.*, due: u.since < ${'$'}before} AS u", "before" to now - KEEP)
+            .map { it["u"] as Map<*, *> }.associateBy { it["id"] as String }
+        // also those of the last days: a few more every day are many in the end
+        val open = unknown.ids.filter { noted[it]?.get("confirmed") != true }
+        val tokens = HashMap<String, String>()
+        var confirmed = false
+        if (isLarge(open.size, unknown.total)) {
+            val reason = "the database does not know ${open.size} of the ${unknown.total} images in the storage"
+            if (!isConfirmed(reason, open.sorted().joinToString())) return false
+            confirmed = true
+        }
+        for (id in unknown.ids) {
+            val token = noted[id]?.get("token") as String?
+            // gone if somebody else has just deleted both the attachment and the object
+            tokens[id] = token ?: (blobs.get(AttachmentService.key(id)) ?: continue).token ?: ""
+        }
+        val own = database.query("MATCH (t:$TOKEN) WHERE t.id IN ${'$'}ids RETURN t.id AS id", "ids" to tokens.values.distinct())
+            .map { it["id"] }.toSet()
+        val foreign = open.count { it in tokens && tokens[it] !in own }
+        if (foreign > 0 && !confirmed) {
+            val reason = "the storage has $foreign images that another database wrote, probably a copy of this one or a newer one " +
+                    "than the backup that was restored"
+            if (!isConfirmed(reason, open.sorted().joinToString())) return false
+            confirmed = true
         }
         database.transaction {
-            database.query("MATCH (u:$UNKNOWN_OBJECT) WHERE NOT u.id IN ${'$'}ids DELETE u", "ids" to unknown.ids.toList())
+            // the lock keeps two instances from noting the same object twice
+            database.query("MATCH (c:$CLEANUP {key: 'objects'}) SET c.lastRun = ${'$'}now", "now" to now)
+            database.query("MATCH (u:$UNKNOWN_OBJECT) WHERE NOT u.id IN ${'$'}ids DELETE u", "ids" to tokens.keys.toList())
             database.query(
-                "UNWIND ${'$'}ids AS id MERGE (u:$UNKNOWN_OBJECT {id: id}) ON CREATE SET u.since = ${'$'}now",
-                "ids" to new.toList(), "now" to now
+                """
+                UNWIND ${'$'}objects AS o MERGE (u:$UNKNOWN_OBJECT {id: o.id}) ON CREATE SET u.since = ${'$'}now
+                SET u.token = o.token, u.confirmed = ${'$'}confirmed OR coalesce(u.confirmed, false)
+                """,
+                "objects" to tokens.map { (id, token) -> mapOf("id" to id, "token" to token) }, "now" to now, "confirmed" to confirmed
             )
         }
-        for (id in unknown.ids.filter { noted[it] == true }) {
+        for ((id, token) in tokens) {
+            if (noted[id]?.get("due") != true || token !in own) continue
             logger.info("Deleting an object that was unknown for {} days: {}", KEEP.toDays(), id)
             blobs.delete(AttachmentService.key(id))
             database.query("MATCH (u:$UNKNOWN_OBJECT {id: ${'$'}id}) DELETE u", "id" to id)
         }
-    }
-
-    /** The search reads the names of all objects */
-    private suspend fun claimSearch(now: OffsetDateTime): Boolean = database.transaction {
-        database.query(
-            """
-            MATCH (c:$CLEANUP {key: 'objects'}) SET c.lock = true REMOVE c.lock
-            WITH c WHERE c.lastRun IS NULL OR c.lastRun < ${'$'}before
-            SET c.lastRun = ${'$'}now RETURN c.key
-            """, "now" to now, "before" to now - SEARCH_INTERVAL
-        ).isNotEmpty()
+        return true
     }
 
     private suspend fun findUnknown(blobs: BlobStore): Unknown {
@@ -132,8 +181,6 @@ class AttachmentObjects(
         return Unknown(unknown, ids.size)
     }
 
-    private fun isLarge(unknown: Int, total: Int) = unknown > 20 && unknown * 5L > total
-
     /** @param state what the code stands for: a confirmation is not valid for anything that happens later */
     private fun isConfirmed(reason: String, state: String): Boolean {
         val code = MessageDigest.getInstance("SHA-256").digest(state.toByteArray()).toHexString().take(12)
@@ -142,8 +189,8 @@ class AttachmentObjects(
             return true
         }
         logger.error(
-            "The clean-up of images removes nothing, because {}. If the database and the storage are the right ones, set " +
-                    "GROPIUS_STORAGE_CONFIRM={} until the next clean-up, see \"Images\" in the README", reason, code
+            "The clean-up of images removes nothing, because {}. Never run two databases with the same bucket. If the database " +
+                    "and the storage are the right ones, set GROPIUS_STORAGE_CONFIRM={} until the next clean-up, see \"Images\" in the README", reason, code
         )
         return false
     }
@@ -212,5 +259,8 @@ class AttachmentObjects(
 
         /** Longer than any clean-up of another instance needs between reading the two marks */
         val TOKEN_INTERVAL: Duration = Duration.ofMinutes(30)
+        val UPLOAD_TOKEN_USE: Duration = Duration.ofDays(1)
+
+        fun isLarge(unknown: Int, total: Int) = unknown > 20 && unknown * 5L > total
     }
 }

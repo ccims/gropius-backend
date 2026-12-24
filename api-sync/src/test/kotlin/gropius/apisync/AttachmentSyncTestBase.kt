@@ -48,7 +48,7 @@ abstract class AttachmentSyncTestBase : ApiSyncTestBase() {
     /** The database may be the one of an earlier run, whose storage was another directory */
     @BeforeEach
     fun newStorage() {
-        if (isNew.getAndSet(false)) cypher("MATCH (n:AttachmentCleanup|AttachmentUnknownObject) DELETE n")
+        if (isNew.getAndSet(false)) cypher("MATCH (n:AttachmentCleanup|AttachmentUnknownObject|AttachmentToken) DELETE n")
     }
 
     val port: Int get() = environment.getProperty("local.server.port")!!.toInt()
@@ -122,24 +122,33 @@ abstract class AttachmentSyncTestBase : ApiSyncTestBase() {
 
         fun get(id: String, projectId: String = project): HttpResponse<ByteArray> = send(id, projectId, token) { GET() }
 
-        /** Imports a native issue, returns its id */
+        /**
+         * Imports a native issue, returns its id
+         *
+         * @param translated what the sync says it has translated in [body], null = it does not say anything
+         */
         fun import(
-            body: String, changes: List<Map<String, Any?>> = emptyList(), trackables: List<String>? = null
+            body: String, changes: List<Map<String, Any?>> = emptyList(), trackables: List<String>? = null,
+            translated: Collection<String>? = AttachmentReference.findIn(body)
         ): String {
             val nativeId = UUID.randomUUID().toString()
             val input = mapOf(
                 "nativeId" to nativeId, "nativeNumber" to "1", "origin" to "x:issue:$nativeId", "decision" to "NEW_ORIGINAL",
                 "createdAt" to "2020-01-01T10:00:00Z", "authorImsUserId" to author, "title" to "t", "body" to body,
                 "open" to true, "changes" to changes, "trackableIds" to trackables
-            )
+            ) + translated(translated)
             return graphql(
                 "mutation(\$p: String!, \$i: SyncImportIssueInput!) { syncImportIssue(projectId: \$p, input: \$i) { issueId } }",
                 mapOf("p" to project, "i" to input), token
             ).path("syncImportIssue").path("issueId").asString()
         }
 
+        private fun translated(ids: Collection<String>?) = if (ids == null) emptyMap() else mapOf("attachmentIds" to ids.toList())
+
+        /** A change of a text says that the sync has translated all references in it */
         fun change(type: String, at: String, vararg more: Pair<String, Any?>): Map<String, Any?> =
-            mapOf("type" to type, "at" to at, "actorImsUserId" to author, *more)
+            mapOf("type" to type, "at" to at, "actorImsUserId" to author) +
+                    translated((more.toMap()["body"] as String?)?.let(AttachmentReference::findIn)) + more
 
         fun comment(body: String, at: String = "2020-01-02T10:00:00Z"): Map<String, Any?> {
             val nativeId = UUID.randomUUID().toString()

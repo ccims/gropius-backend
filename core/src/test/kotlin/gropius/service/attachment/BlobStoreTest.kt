@@ -73,6 +73,20 @@ abstract class BlobStoreTest {
     }
 
     @Test
+    fun `an object keeps the token of its last writer`() = runBlocking {
+        val key = key()
+        for (token in listOf("a-1", null, "b-2")) {
+            store.put(key, "image/png", 3, byteArrayOf(1, 2, 3).parts(), token)
+            assertEquals(token, assertNotNull(store.get(key)).token)
+        }
+        assertEquals(listOf(key), store.list("").toList().map { it.key }.filter { key.substringAfter('/') in it })
+        store.delete(key)
+        store.put(key, "image/png", 3, byteArrayOf(1, 2, 3).parts())
+        assertNull(assertNotNull(store.get(key)).token)
+        store.delete(key)
+    }
+
+    @Test
     fun `what does not exist is null`() = runBlocking { assertNull(store.get(key())) }
 
     @Test

@@ -213,7 +213,7 @@ class AttachmentRightsTest : AttachmentTestBase() {
 
         // the content of a tracker's image comes later
         cypher("MATCH (i:Issue {id: \$id})-[:BODY]->(b) SET i.bodyBody = \$text, b.bodyProvenanceKind = 'IMPORTED'", "id" to created.id, "text" to waiting.markdown)
-        runBlocking { operations.bind(issueRepository.findById(created.id).awaitSingle(), AttachmentWriter.Sync(imsProject)) }
+        runBlocking { operations.bind(issueRepository.findById(created.id).awaitSingle(), AttachmentWriter.Sync(imsProject, listOf(waiting.id), emptyMap())) }
         assertEquals(emptySet(), ask(stranger).missing())
         // a deleted comment has no text
         mutate(user, "deleteIssueComment", "issueComment { id }", mapOf("id" to comment.path("id").asString()))
@@ -238,7 +238,7 @@ class AttachmentRightsTest : AttachmentTestBase() {
         // a user's comment does not decide about the references of the sync
         comment(user, issue, "hello")
         assertTrue(boundTo(issue).isEmpty())
-        runBlocking { operations.bind(issueRepository.findById(issue.id).awaitSingle(), AttachmentWriter.Sync(imsProject)) }
+        runBlocking { operations.bind(issueRepository.findById(issue.id).awaitSingle(), AttachmentWriter.Sync(imsProject, listOf(known.id, unknown.id), emptyMap())) }
         assertEquals(setOf(known.id), boundTo(issue))
         assertEquals(listOf(200, 404), listOf(known, unknown).map { status(reader, it) })
     }

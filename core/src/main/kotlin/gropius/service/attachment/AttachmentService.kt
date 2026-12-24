@@ -51,6 +51,7 @@ import kotlin.time.toKotlinDuration
  * @param repository used to create and load [Attachment]s
  * @param userRepository used to set the uploader
  * @param database used for all later changes
+ * @param objects used to get the token that is stored with the content
  * @param blobStore the storage, if one is configured
  * @param properties the limits
  * @param publicUrl address of the frontend, from `GROPIUS_PUBLIC_URL`
@@ -60,6 +61,7 @@ class AttachmentService(
     repository: AttachmentRepository,
     private val userRepository: GropiusUserRepository,
     private val database: AttachmentDatabase,
+    private val objects: AttachmentObjects,
     blobStore: ObjectProvider<BlobStore>,
     private val properties: AttachmentStorageProperties,
     @Value("\${gropius.public-url:}") publicUrl: String
@@ -290,7 +292,8 @@ class AttachmentService(
 
     private suspend fun put(id: String, file: ReceivedFile) {
         withTimeoutOrNull(PUT_TIMEOUT.toKotlinDuration()) {
-            requireBlobs().put(key(id), file.format.contentType, file.size.toLong(), file.content)
+            // after the attachment was saved, see uploadToken
+            requireBlobs().put(key(id), file.format.contentType, file.size.toLong(), file.content, objects.uploadToken())
         } ?: throw storageUnavailable()
     }
 
@@ -445,10 +448,10 @@ class AttachmentService(
         val texts = database.query(
             """
             MATCH (i:Issue {id: ${'$'}issue})-[e:${Issue.BODY}|${Issue.ISSUE_COMMENT}]->(t)
-            WITH t, CASE WHEN type(e) = '${Issue.BODY}' THEN i.bodyBody WHEN t.isCommentDeleted THEN '' ELSE t.body END AS text
+            WITH t, e, CASE WHEN type(e) = '${Issue.BODY}' THEN i.bodyBody WHEN t.isCommentDeleted THEN '' ELSE t.body END AS text
             WHERE text CONTAINS ${'$'}scheme OR EXISTS { (t)-[:$REFERENCE]->() }
             OPTIONAL MATCH (t)-[:$REFERENCE]->(a:Attachment)
-            RETURN t.id AS id, text, t.bodyProvenanceKind IS NOT NULL AS imported, collect(a.id) AS known
+            RETURN t.id AS id, type(e) = '${Issue.BODY}' AS isBody, text, t.bodyProvenanceKind IS NOT NULL AS imported, collect(a.id) AS known
             """, "issue" to issueId, "scheme" to AttachmentReference.SCHEME
         )
         for (text in texts) {
@@ -465,17 +468,21 @@ class AttachmentService(
             val added = ids - known
             // the current version of the text comes from a tracker, so its references are not from this user
             if (added.isEmpty() || writer is AttachmentWriter.User && text["imported"] == true) continue
-            bind(issueId, textId, added, writer)
+            val mayUse: suspend (String, SyncUse) -> Boolean = when (writer) {
+                is AttachmentWriter.User -> { id, _ -> find(id)?.let { mayRead(it, writer.context) } ?: false }
+                is AttachmentWriter.Sync -> {
+                    val translated = if (text["isBody"] == true) writer.body else writer.comments[textId].orEmpty();
+                    { id, use -> use.bound || id in translated && writer.imsProjectId in use.projects }
+                }
+            }
+            bind(issueId, textId, added, mayUse)
         }
     }
 
-    private suspend fun bind(issueId: String, textId: String, added: Set<String>, writer: AttachmentWriter) {
-        val (allowed, refused) = usable(issueId, added).partition { (id, usableBySync) ->
-            when (writer) {
-                is AttachmentWriter.User -> find(id)?.let { mayRead(it, writer.context) } ?: false
-                is AttachmentWriter.Sync -> writer.imsProjectId in usableBySync.projects || usableBySync.bound
-            }
-        }
+    private suspend fun bind(
+        issueId: String, textId: String, added: Set<String>, mayUse: suspend (String, SyncUse) -> Boolean
+    ) {
+        val (allowed, refused) = usable(issueId, added).partition { (id, use) -> mayUse(id, use) }
         if (refused.isNotEmpty()) {
             database.query(
                 """
