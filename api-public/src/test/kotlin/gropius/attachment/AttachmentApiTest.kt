@@ -12,6 +12,14 @@ import java.security.KeyPairGenerator
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import java.util.concurrent.Callable
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -208,6 +216,55 @@ class AttachmentApiTest : AttachmentTestBase() {
         val image = upload(user)
         cypher("MATCH (a:Attachment {id: \$id}) SET a.size = \$size", "id" to image.id, "size" to AttachmentService.MAX_UPLOAD_BYTES - 100)
         assertRefused(429, "TOO_MANY_UPLOADS", uploadRaw(user.token, png()))
+    }
+
+    @Test
+    fun `failed uploads count, too`() {
+        val user = createUser()
+        val refused = List(AttachmentService.MAX_ATTEMPTS + 1) { sendMultipart(user.token, end) }
+        assertEquals(List(AttachmentService.MAX_ATTEMPTS) { 400 } + 429, refused.map { it.statusCode() })
+        assertRefused(429, "TOO_MANY_UPLOADS", refused.last())
+        assertTrue(refused.last().headers().firstValue("Retry-After").get().toInt() in 3000..3600)
+        assertEquals(201, uploadRaw(createUser().token, png()).statusCode())
+    }
+
+    @Test
+    fun `a user has only a few uploads at the same time, the others wait`() {
+        val user = createUser()
+        val running = AtomicInteger()
+        val most = AtomicInteger()
+        blobs.onPut = { written ->
+            if (!written) {
+                most.accumulateAndGet(running.incrementAndGet(), ::maxOf)
+                delay(200)
+            } else {
+                running.decrementAndGet()
+            }
+        }
+        Executors.newFixedThreadPool(9).use { pool ->
+            val statuses = pool.invokeAll(List(9) { Callable { uploadRaw(user.token, png()).statusCode() } }).map { it.get() }
+            assertEquals(List(9) { 201 }, statuses)
+        }
+        assertEquals(AttachmentService.MAX_PARALLEL_UPLOADS, most.get())
+    }
+
+    @Test
+    fun `a user has only a few downloads at the same time, the others wait`() = runBlocking {
+        val user = createUser()
+        val image = upload(user)
+        val release = CompletableDeferred<Unit>()
+        val started = AtomicInteger()
+        withContext(Dispatchers.IO) {
+            val downloads = List(AttachmentService.MAX_PARALLEL_DOWNLOADS + 2) {
+                async { attachmentService.open(user.context, image.id).content.collect { started.incrementAndGet(); release.await() } }
+            }
+            delay(1000)
+            assertEquals(AttachmentService.MAX_PARALLEL_DOWNLOADS, started.get())
+            assertEquals(200, status(createUser(admin = true), image))
+            release.complete(Unit)
+            downloads.awaitAll()
+        }
+        assertEquals(200, status(user, image))
     }
 
     @Test

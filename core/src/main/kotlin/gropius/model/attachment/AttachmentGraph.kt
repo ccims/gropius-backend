@@ -50,8 +50,17 @@ object AttachmentGraph {
     /** Attachment: until when only the request that set it may write the object */
     const val STORING_UNTIL = "storingUntil"
 
-    /** Singleton node with the time of the last search for objects without an Attachment */
+    /** Attachment: size of the content the request that set [STORING_UNTIL] is going to write */
+    const val RESERVED_SIZE = "reservedSize"
+
+    /** Attachment: when its content was stored */
+    const val STORED_AT = "storedAt"
+
+    /** Single nodes with the property `key`: `objects` (state of the clean-up) and `limits` (only a lock) */
     const val CLEANUP = "AttachmentCleanup"
+
+    /** An object in the storage without an Attachment, and since when it is known to be one */
+    const val UNKNOWN_OBJECT = "AttachmentUnknownObject"
 
     /** Written and removed again, to take the write lock on a node */
     const val LOCK = "_lock"

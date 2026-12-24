@@ -2,6 +2,7 @@ package gropius.attachment
 
 import gropius.model.attachment.AttachmentReason
 import gropius.model.attachment.AttachmentState
+import gropius.model.attachment.AttachmentState.MISSING
 import gropius.model.attachment.AttachmentState.PENDING
 import gropius.model.attachment.AttachmentState.REMOVED
 import gropius.model.attachment.AttachmentState.STORED
@@ -40,6 +41,7 @@ class AttachmentCleanupTest : AttachmentTestBase() {
     lateinit var issueRepository: IssueRepository
 
     private val minute = Duration.ofMinutes(1)
+    private val week = Duration.ofDays(7)
     private val month = Duration.ofDays(30)
 
     private fun assertKept(image: Image) {
@@ -59,15 +61,15 @@ class AttachmentCleanupTest : AttachmentTestBase() {
     }
 
     @Test
-    fun `an upload that is never used goes after a day`() {
+    fun `an upload that is never used goes after a week`() {
         val user = createUser()
         val image = upload(user)
-        cleanUpAfter(Duration.ofHours(24) - minute)
+        cleanUpAfter(week - minute)
         assertKept(image)
-        cleanUpAfter(Duration.ofHours(24) + minute)
+        cleanUpAfter(week + minute)
         assertRemoved(image)
         assertEquals(409, status(user, image))
-        cleanUpAfter(Duration.ofHours(25) + minute.multipliedBy(2))
+        cleanUpAfter(week + Duration.ofHours(1) + minute.multipliedBy(2))
         assertGone(image)
     }
 
@@ -162,12 +164,13 @@ class AttachmentCleanupTest : AttachmentTestBase() {
         assertRemoved(before)
         assertRemoved(after)
 
-        cypher("MATCH (c:AttachmentCleanup) DELETE c")
-        cleanUpAfter(Duration.ofHours(23))
+        cypher("MATCH (c:AttachmentCleanup) REMOVE c.lastRun")
+        cleanUpAfter(Duration.ofHours(2))
+        cleanUpAfter(week)
         assertTrue(objectExists(unknown.id))
-        cleanUpAfter(Duration.ofHours(25))
+        cleanUpAfter(week + Duration.ofHours(3))
         assertTrue(objectExists(unknown.id), "searched only once a day")
-        cleanUpAfter(Duration.ofHours(48))
+        cleanUpAfter(week + Duration.ofHours(25))
         assertFalse(objectExists(unknown.id))
     }
 
@@ -192,6 +195,39 @@ class AttachmentCleanupTest : AttachmentTestBase() {
     }
 
     @Test
+    fun `an image of a tracker whose object is lost is fetched again, and only the same one`() {
+        val user = createUser()
+        val image = Image(runBlocking { attachmentService.createPending("a.png", null) }.id, png())
+        syncLink(image, UUID.randomUUID().toString(), owned = false)
+        createIssue(createUser(admin = true), image.markdown, createProject(user))
+        runBlocking { attachmentService.store(image.id, image.bytes.asFlow()) }
+        assertEquals(200, status(user, image))
+
+        // nobody looked at it, and the sync delivers the file once more
+        runBlocking { blobs.delete(AttachmentService.key(image.id)) }
+        runBlocking { attachmentService.store(image.id, image.bytes.asFlow()) }
+        assertContentEquals(image.bytes, download(user, image.id).body())
+
+        runBlocking { blobs.put(AttachmentService.key(image.id), "image/png", 3, byteArrayOf(1, 2, 3).asFlow()) }
+        val json = download(user, image.id).json()
+        assertEquals(listOf("NO_CONTENT", "MISSING", "UNAVAILABLE"), listOf("code", "state", "reason").map { json.path(it).asString() })
+        assertEquals(MISSING, state(image))
+        assertEquals(true, cypher("MATCH (a:Attachment {id: \$id}) RETURN a.retryAt <= datetime() AS due", "id" to image.id).single()["due"])
+        assertEquals(AttachmentError.NOT_FOUND, assertFailsWith<AttachmentException> { runBlocking { attachmentService.store(image.id, png().asFlow()) } }.error)
+        assertEquals(MISSING, state(image))
+        assertEquals(STORED, runBlocking { attachmentService.store(image.id, image.bytes.asFlow()) }.state)
+        assertContentEquals(image.bytes, download(user, image.id).body())
+
+        // the object is back, e.g. from a backup: that is enough, even if the tracker has lost the file
+        runBlocking { blobs.delete(AttachmentService.key(image.id)) }
+        assertEquals(409, status(user, image))
+        runBlocking { attachmentService.markMissing(image.id, AttachmentReason.NOT_FOUND, null) }
+        runBlocking { blobs.put(AttachmentService.key(image.id), "image/png", image.bytes.size.toLong(), image.bytes.asFlow()) }
+        assertContentEquals(image.bytes, download(user, image.id).body())
+        assertEquals(STORED, state(image))
+    }
+
+    @Test
     fun `an image a tracker knows keeps its id and comes back`() {
         val user = createUser()
         val bytes = png()
@@ -199,7 +235,7 @@ class AttachmentCleanupTest : AttachmentTestBase() {
         val image = Image(runBlocking { attachmentService.createPending("a.png", null) }.id, bytes)
         syncLink(image, project, owned = false)
         // no content for a long time, but no upload that was given up
-        cleanUpAfter(Duration.ofHours(23))
+        cleanUpAfter(week - minute)
         assertEquals(PENDING, state(image))
         runBlocking { attachmentService.store(image.id, bytes.asFlow()) }
         val issue = createIssue(user, "x", createProject(user))

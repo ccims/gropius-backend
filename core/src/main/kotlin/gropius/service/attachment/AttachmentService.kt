@@ -3,11 +3,14 @@ package gropius.service.attachment
 import gropius.authorization.GropiusAuthorizationContext
 import gropius.model.attachment.Attachment
 import gropius.model.attachment.AttachmentGraph.ACCESS
+import gropius.model.attachment.AttachmentGraph.CLEANUP
 import gropius.model.attachment.AttachmentGraph.CONTENT_REMOVED
 import gropius.model.attachment.AttachmentGraph.EVER_REFERENCED
 import gropius.model.attachment.AttachmentGraph.LOCK
 import gropius.model.attachment.AttachmentGraph.REFERENCE
+import gropius.model.attachment.AttachmentGraph.RESERVED_SIZE
 import gropius.model.attachment.AttachmentGraph.RETRY_AT
+import gropius.model.attachment.AttachmentGraph.STORED_AT
 import gropius.model.attachment.AttachmentGraph.STORING_UNTIL
 import gropius.model.attachment.AttachmentGraph.SYNC_LINK
 import gropius.model.attachment.AttachmentGraph.SYNC_LINK_ATTACHMENT
@@ -22,6 +25,8 @@ import gropius.service.common.NodeService
 import io.github.graphglue.authorization.Permission
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.reactor.awaitSingle
 import kotlinx.coroutines.reactor.awaitSingleOrNull
@@ -31,6 +36,7 @@ import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.time.Duration
 import java.time.OffsetDateTime
@@ -63,10 +69,24 @@ class AttachmentService(
 
     private val blobs: BlobStore? = blobStore.ifAvailable
 
+    private val uploads = ParallelLimit(MAX_PARALLEL_UPLOADS)
+    private val attempts = AttemptLimit(MAX_ATTEMPTS, QUOTA_PERIOD)
+    private val downloads = ParallelLimit(MAX_PARALLEL_DOWNLOADS)
+
     override val limits: AttachmentLimits? = blobs?.let {
         AttachmentLimits(
             properties.maxImageBytes, ImageFormat.contentTypes, publicUrl.trim().trimEnd('/').ifEmpty { null }
         )
+    }
+
+    /**
+     * Runs a request to upload something, from before its body is read: each user has only a few at the same time and
+     * [MAX_ATTEMPTS] per hour, because one that fails costs as much as one that succeeds. Counted per instance.
+     */
+    suspend fun <T : Any> limitUploads(user: GropiusAuthorizationContext, block: suspend () -> T): T {
+        attempts.attempt(user.userId)?.let { throw tooManyUploads("Too many uploads were tried within an hour, try again later", it) }
+        return uploads.run(user.userId, MAX_WAIT, block)
+            ?: throw tooManyUploads("Too many uploads are running at the same time, try again later", MAX_WAIT)
     }
 
     override suspend fun upload(
@@ -74,11 +94,15 @@ class AttachmentService(
     ): AttachmentData {
         requireBlobs()
         checkQuota(user.userId, 0)
+        database.prepare()
         return ReceivedFile.receive(content, properties.maxImageBytes) { file ->
             val id = database.transaction {
                 // uploads of one user are counted one after the other
                 database.lock(GropiusUser::class.simpleName!!, user.userId)
                 checkQuota(user.userId, file.size)
+                if (properties.maxTotalBytes > 0 && !fitsInTotal(null, file.size, OffsetDateTime.now())) {
+                    throw AttachmentException(AttachmentError.QUOTA, "The storage for images is full")
+                }
                 val attachment = newAttachment(name, null).apply {
                     contentType = file.format.contentType
                     size = file.size
@@ -109,26 +133,68 @@ class AttachmentService(
         requireBlobs()
         val attachment = find(id)
         if (attachment == null || !mayRead(attachment, user)) throw notFound()
-        return attachment.toData().also { if (it.state != AttachmentState.STORED) throw noContent(it) }
+        return withContent(attachment)
     }
 
     override suspend fun open(user: GropiusAuthorizationContext, id: String): AttachmentDownload =
-        open(describe(user, id))
+        open(describe(user, id)).let { file ->
+            AttachmentDownload(file.data, flow {
+                downloads.run(user.userId, MAX_STALL) { emitAll(file.content) }
+                    // the answer has begun already, so this only ends the connection
+                    ?: throw IOException("Too many downloads of one user at the same time")
+            })
+        }
 
     override suspend fun open(id: String): AttachmentDownload {
         requireBlobs()
-        return open((find(id) ?: throw notFound()).toData())
+        return open(withContent(find(id) ?: throw notFound()))
+    }
+
+    /** The data of an attachment whose content should be there */
+    private suspend fun withContent(attachment: Attachment): AttachmentData {
+        if (attachment.state == AttachmentState.STORED) return attachment.toData()
+        return recover(attachment) ?: throw noContent(attachment.toData())
+    }
+
+    /** The object was lost, but is there again, e.g. because the right backup was restored now */
+    private suspend fun recover(attachment: Attachment): AttachmentData? {
+        val id = attachment.rawId!!
+        if (attachment.state != AttachmentState.MISSING || attachment.sha256 == null || !hasObject(attachment)) return null
+        return database.transaction {
+            lockAndFind(id)
+            database.query(
+                "MATCH (a:Attachment {id: ${'$'}id, state: 'MISSING'}) SET a.state = 'STORED' REMOVE a.reason, a.$RETRY_AT", "id" to id
+            )
+            find(id)?.toData()?.takeIf { it.state == AttachmentState.STORED }
+        }
+    }
+
+    /** An object is only ever written with the content its attachment has, so the size is enough */
+    private suspend fun hasObject(attachment: Attachment): Boolean =
+        requireBlobs().get(key(attachment.rawId!!))?.size == attachment.size?.toLong()
+
+    /** The object of a `STORED` attachment is not there: if a tracker has the file, it is wanted again */
+    private suspend fun markLost(id: String): AttachmentData? {
+        logger.warn("The content of attachment {} is missing in the storage", id)
+        return database.transaction {
+            lockAndFind(id)
+            database.query(
+                """
+                MATCH (a:Attachment {id: ${'$'}id, state: 'STORED'}) WHERE $CAN_BE_FETCHED_AGAIN
+                SET a.state = 'MISSING', a.reason = 'UNAVAILABLE', a.$RETRY_AT = ${'$'}now
+                """, "id" to id, "now" to OffsetDateTime.now()
+            )
+            find(id)?.toData()?.takeIf { it.state == AttachmentState.MISSING }
+        }
     }
 
     private suspend fun open(data: AttachmentData): AttachmentDownload {
-        if (data.state != AttachmentState.STORED) throw noContent(data)
         val blob = requireBlobs().get(key(data.id))
         if (blob == null || blob.size != data.size) {
             // e.g. after a backup of only one of the two was restored
-            logger.warn("The content of attachment {} is missing in the storage", data.id)
-            throw noContent(data.copy(state = AttachmentState.MISSING, reason = AttachmentReason.NOT_FOUND))
+            throw noContent(markLost(data.id) ?: data.copy(state = AttachmentState.MISSING, reason = AttachmentReason.NOT_FOUND))
         }
-        return AttachmentDownload(data, blob.content)
+        return AttachmentDownload(data, blob.content.endIfStalled(MAX_STALL))
     }
 
     /** Runs in the current transaction, so that the caller can add its link in the same one. */
@@ -141,15 +207,19 @@ class AttachmentService(
     override suspend fun store(id: String, content: Flow<ByteBuffer>): AttachmentData {
         requireBlobs()
         val existing = find(id) ?: throw notFound()
-        if (existing.state == AttachmentState.STORED) {
+        if (existing.state == AttachmentState.STORED && (hasObject(existing) || markLost(id) == null)) {
             // an id never changes its picture; the request is still read, or the client sees a broken connection
             var size = 0L
             content.takeWhile { size += it.remaining(); size <= properties.maxImageBytes }.collect {}
             return existing.toData()
         }
+        database.prepare()
+        // not worth reading if there is no room at all
+        database.transaction { if (lockAndFind(id) == null) null else overLimit(id, 1) }?.let { throw it }
         return ReceivedFile.receive(content, properties.maxImageBytes) { file ->
-            val stored = database.transaction { claim(id) }
-            if (stored != null) return@receive stored
+            val claim = database.transaction { claim(id, file) }
+            if (claim.refused != null) throw claim.refused
+            if (claim.stored != null) return@receive claim.stored
             try {
                 put(id, file)
                 finish(id, file)
@@ -161,29 +231,35 @@ class AttachmentService(
     }
 
     /**
-     * Reserves the object of [id] for one request, so that content and metadata always come from the same one
-     *
-     * @return the attachment, if it was stored in the meantime
+     * @param stored the attachment, if it was stored in the meantime
+     * @param refused a limit was reached, which is noted at the attachment, so that the transaction must not fail
      */
-    private suspend fun claim(id: String): AttachmentData? {
+    private class Claim(val stored: AttachmentData? = null, val refused: AttachmentException? = null)
+
+    /** Reserves the object of [id] for one request, so that content and metadata always come from the same one */
+    private suspend fun claim(id: String, file: ReceivedFile): Claim {
         val now = OffsetDateTime.now()
         val attachment = lockAndFind(id)
         if (attachment == null || attachment.state == AttachmentState.REMOVED) throw notFound()
-        if (attachment.state == AttachmentState.STORED) return attachment.toData()
+        if (attachment.state == AttachmentState.STORED) return Claim(stored = attachment.toData())
+        if (attachment.sha256 != null && attachment.sha256 != file.sha256) {
+            throw AttachmentException(AttachmentError.NOT_FOUND, "The attachment had other content before, which never changes")
+        }
+        overLimit(id, file.size)?.let { return Claim(refused = it) }
         val claimed = database.query(
             """
             MATCH (a:Attachment {id: ${'$'}id}) WHERE a.$STORING_UNTIL IS NULL OR a.$STORING_UNTIL < ${'$'}now
-            SET a.$STORING_UNTIL = ${'$'}until RETURN a.id
-            """, "id" to id, "now" to now, "until" to now + CLAIM
+            SET a.$STORING_UNTIL = ${'$'}until, a.$RESERVED_SIZE = ${'$'}size RETURN a.id
+            """, "id" to id, "now" to now, "until" to now + CLAIM, "size" to file.size
         )
         if (claimed.isEmpty()) {
             throw AttachmentException(AttachmentError.STORAGE_UNAVAILABLE, "The same attachment is being stored already")
         }
-        return null
+        return Claim()
     }
 
     private suspend fun release(id: String) = attempt("release attachment $id") {
-        database.query("MATCH (a:Attachment {id: ${'$'}id}) REMOVE a.$STORING_UNTIL", "id" to id)
+        database.query("MATCH (a:Attachment {id: ${'$'}id}) REMOVE a.$STORING_UNTIL, a.$RESERVED_SIZE", "id" to id)
     }
 
     override suspend fun markMissing(
@@ -191,6 +267,16 @@ class AttachmentService(
     ): AttachmentData = database.transaction {
         val attachment = lockAndFind(id) ?: throw notFound()
         if (attachment.state != AttachmentState.PENDING && attachment.state != AttachmentState.MISSING) {
+            return@transaction attachment.toData()
+        }
+        // a transfer that was refused because of a limit looks temporary to the sync, but its next attempt is set already
+        if (reason == AttachmentReason.UNAVAILABLE && database.query(
+                """
+                MATCH (a:Attachment {id: ${'$'}id, state: 'MISSING', reason: 'QUOTA'})
+                WHERE a.$RETRY_AT IS NULL OR a.$RETRY_AT > ${'$'}now RETURN a.id
+                """, "id" to id, "now" to OffsetDateTime.now()
+            ).isNotEmpty()
+        ) {
             return@transaction attachment.toData()
         }
         database.query(
@@ -211,7 +297,10 @@ class AttachmentService(
     /** The object is there: the attachment becomes `STORED` */
     private suspend fun finish(id: String, file: ReceivedFile): AttachmentData {
         val stored = database.transaction {
-            val state = lockAndFind(id)?.state
+            val attachment = lockAndFind(id)
+            val state = attachment?.state
+            // found again by a reader in the meantime
+            if (state == AttachmentState.STORED && attachment.sha256 == file.sha256) return@transaction attachment.toData()
             if (state == AttachmentState.REMOVED) {
                 // the clean-up was faster; it has to delete the new object, too
                 database.query("MATCH (a:Attachment {id: ${'$'}id}) SET a.$CONTENT_REMOVED = false", "id" to id)
@@ -221,11 +310,11 @@ class AttachmentService(
                 """
                 MATCH (a:Attachment {id: ${'$'}id})
                 SET a.state = 'STORED', a.contentType = ${'$'}contentType, a.size = ${'$'}size, a.sha256 = ${'$'}sha256,
-                    a.width = ${'$'}width, a.height = ${'$'}height
-                REMOVE a.reason, a.$RETRY_AT, a.$STORING_UNTIL
+                    a.width = ${'$'}width, a.height = ${'$'}height, a.$STORED_AT = ${'$'}now
+                REMOVE a.reason, a.$RETRY_AT, a.$STORING_UNTIL, a.$RESERVED_SIZE
                 """,
                 "id" to id, "contentType" to file.format.contentType, "size" to file.size, "sha256" to file.sha256,
-                "width" to file.format.width, "height" to file.format.height
+                "width" to file.format.width, "height" to file.format.height, "now" to OffsetDateTime.now()
             )
             find(id)!!.toData()
         }
@@ -234,22 +323,117 @@ class AttachmentService(
         throw notFound()
     }
 
-    /** Removes an upload that failed. What cannot be removed now is removed by the clean-up. */
+    /** Removes an upload that failed. What cannot be removed now is removed by the clean-up, for which the node has to stay. */
     private suspend fun discard(id: String) {
-        attempt("delete object of $id") {
-            withTimeoutOrNull(DISCARD_TIMEOUT.toKotlinDuration()) { blobs?.delete(key(id)) }
+        val deleted = attempt("delete object of $id") {
+            withTimeoutOrNull(DISCARD_TIMEOUT.toKotlinDuration()) { requireBlobs().delete(key(id)) } ?: throw storageUnavailable()
         }
-        attempt("delete attachment $id") {
+        if (deleted) attempt("delete attachment $id") {
             database.query("MATCH (a:Attachment {id: ${'$'}id, state: 'PENDING'}) DETACH DELETE a", "id" to id)
         }
     }
 
-    private suspend fun attempt(what: String, block: suspend () -> Unit) {
-        try {
-            block()
-        } catch (e: Exception) {
-            logger.warn("Could not {}: {}", what, e.toString())
+    private suspend fun attempt(what: String, block: suspend () -> Unit): Boolean = try {
+        block()
+        true
+    } catch (e: Exception) {
+        logger.warn("Could not {}: {}", what, e.toString())
+        false
+    }
+
+    /**
+     * Checks the limits for the content of a file from a tracker, in the current transaction. One after the other, so that
+     * transfers at the same time cannot exceed them together.
+     *
+     * @return the error, which is then also noted at the attachment, with the time of the next attempt
+     */
+    private suspend fun overLimit(id: String, size: Int): AttachmentException? {
+        val now = OffsetDateTime.now()
+        val (message, retryAt) = when {
+            properties.maxImportBytesPerDay > 0 && size > properties.maxImportBytesPerDay ->
+                "The file is larger than what an IMSProject may import per day" to null
+
+            properties.maxImportBytesPerDay > 0 -> {
+                lockLimits()
+                roomForImport(id, size, now)?.let { "The IMSProject has imported too much within 24 hours" to it }
+            }
+
+            else -> null
+        } ?: if (properties.maxTotalBytes > 0 && !fitsInTotal(id, size, now)) {
+            "The storage for images is full" to now + IMPORT_PERIOD
+        } else {
+            return null
         }
+        database.query(
+            """
+            MATCH (a:Attachment {id: ${'$'}id}) WHERE a.state IN ['PENDING', 'MISSING']
+            SET a.state = 'MISSING', a.reason = 'QUOTA', a.$RETRY_AT = ${'$'}retryAt
+            """, "id" to id, "retryAt" to retryAt
+        )
+        return AttachmentException(
+            AttachmentError.QUOTA, message, retryAt?.let { AttachmentProblem(retryAfter = Duration.between(now, it)) }
+        )
+    }
+
+    /** @return when there will be room for [size] more bytes in the project that imports attachment [id], `null` = now */
+    private suspend fun roomForImport(id: String, size: Int, now: OffsetDateTime): OffsetDateTime? {
+        val imported = database.query(
+            """
+            MATCH (p:$SYNC_LINK {owned: false})-[:$SYNC_LINK_ATTACHMENT]->(:Attachment {id: ${'$'}id})
+            WITH DISTINCT p.projectId AS project
+            MATCH (l:$SYNC_LINK {projectId: project, owned: false})-[:$SYNC_LINK_ATTACHMENT]->(a:Attachment) WHERE a.id <> ${'$'}id
+            WITH DISTINCT a, a.$STORING_UNTIL > ${'$'}now AS storing
+            WHERE storing OR a.$STORED_AT > ${'$'}since
+            WITH CASE WHEN storing THEN ${'$'}now ELSE a.$STORED_AT END AS at, CASE WHEN storing THEN a.$RESERVED_SIZE ELSE a.size END AS size
+            RETURN toString(at) AS at, size ORDER BY at
+            """, "id" to id, "now" to now, "since" to now - IMPORT_PERIOD
+        )
+        var tooMuch = imported.sumOf { it["size"] as Long } + size - properties.maxImportBytesPerDay
+        if (tooMuch <= 0) return null
+        val last = imported.first { tooMuch -= it["size"] as Long; tooMuch <= 0 }
+        return OffsetDateTime.parse(last["at"] as String) + IMPORT_PERIOD
+    }
+
+    /** @param id not counted, because it is about to be stored */
+    private suspend fun fitsInTotal(id: String?, size: Int, now: OffsetDateTime): Boolean {
+        lockLimits()
+        val used = database.query(
+            """
+            MATCH (a:Attachment) WHERE ${'$'}id IS NULL OR a.id <> ${'$'}id
+            RETURN coalesce(sum(CASE
+                WHEN a.$STORING_UNTIL > ${'$'}now THEN a.$RESERVED_SIZE
+                WHEN a.state = 'STORED' OR a.state = 'REMOVED' AND NOT coalesce(a.$CONTENT_REMOVED, false)
+                    OR a.state = 'PENDING' AND EXISTS { (a)-[:${Attachment.UPLOADED_BY}]->() } THEN a.size
+                ELSE 0
+            END), 0) AS used
+            """, "id" to id, "now" to now
+        ).single()["used"] as Long
+        return used + size <= properties.maxTotalBytes
+    }
+
+    /** Until the end of the transaction. Always the last lock that is taken. */
+    private suspend fun lockLimits() {
+        database.query("MERGE (c:$CLEANUP {key: 'limits'}) SET c.lock = true REMOVE c.lock")
+    }
+
+    /**
+     * References in the current text of a comment or body whose image was removed, does not exist, or may not be read by
+     * [user]; which of these is not told. What was not fetched from a tracker yet is not among them.
+     *
+     * @param user `null` = may read everything
+     */
+    suspend fun unavailableIn(commentId: String, user: GropiusAuthorizationContext?): List<String> {
+        val text = database.query(
+            """
+            MATCH (i:Issue)-[e:${Issue.BODY}|${Issue.ISSUE_COMMENT}]->(t:Comment {id: ${'$'}id})
+            RETURN CASE WHEN type(e) = '${Issue.BODY}' THEN i.bodyBody WHEN t.isCommentDeleted THEN '' ELSE t.body END AS text
+            """, "id" to commentId
+        ).firstOrNull()?.get("text") as String? ?: return emptyList()
+        val ids = AttachmentReference.findIn(text)
+        if (ids.isEmpty()) return emptyList()
+        val available = repository.findAllById(ids).collectList().awaitSingle()
+            .filter { it.state != AttachmentState.REMOVED && (user == null || mayRead(it, user)) }.map { it.rawId!! }
+        return (ids - available.toSet()).toList()
     }
 
     /**
@@ -269,7 +453,7 @@ class AttachmentService(
         )
         for (text in texts) {
             val textId = text["id"] as String
-            val ids = AttachmentText.ids(text["text"] as String? ?: "")
+            val ids = AttachmentReference.findIn(text["text"] as String? ?: "")
             val known = (text["known"] as List<*>).filterIsInstance<String>().toSet()
             val removed = known - ids
             if (removed.isNotEmpty()) {
@@ -358,9 +542,8 @@ class AttachmentService(
         val maxBytes = maxOf(MAX_UPLOAD_BYTES, properties.maxImageBytes)
         if (used["files"] as Long >= MAX_UPLOADS || used["bytes"] as Long + size > maxBytes) {
             val free = OffsetDateTime.parse(used["oldest"] as String) + QUOTA_PERIOD
-            throw AttachmentException(
-                AttachmentError.TOO_MANY_UPLOADS, "Too many images were uploaded within an hour, try again later",
-                AttachmentProblem(retryAfter = maxOf(Duration.between(now, free), Duration.ofSeconds(1)))
+            throw tooManyUploads(
+                "Too many images were uploaded within an hour, try again later", maxOf(Duration.between(now, free), Duration.ofSeconds(1))
             )
         }
     }
@@ -379,8 +562,20 @@ class AttachmentService(
 
     companion object {
         const val MAX_UPLOADS = 100L
+
+        /** Uploads that fail count, too */
+        const val MAX_ATTEMPTS = 300
+        const val MAX_PARALLEL_UPLOADS = 3
+        const val MAX_PARALLEL_DOWNLOADS = 10
         const val MAX_UPLOAD_BYTES = 200L * 1024 * 1024
         private val QUOTA_PERIOD = Duration.ofHours(1)
+        private val IMPORT_PERIOD = Duration.ofDays(1)
+
+        /** How long an upload waits for others of the same user */
+        private val MAX_WAIT = Duration.ofSeconds(30)
+
+        /** How long a reader may take for one part of the content, and how long a download waits for others of the same user */
+        private val MAX_STALL = Duration.ofSeconds(60)
 
         /** Shorter than [CLAIM], so that nobody writes an object after the claim ended */
         private val PUT_TIMEOUT = Duration.ofMinutes(2)
@@ -402,6 +597,9 @@ class AttachmentService(
         fun cleanName(name: String): String = name.substringAfterLast('/').substringAfterLast('\\')
             .filterNot { it.isISOControl() || it.category == CharCategory.FORMAT || it.isSurrogate() }
             .trim().take(200).ifEmpty { "image" }
+
+        private fun tooManyUploads(message: String, retryAfter: Duration) =
+            AttachmentException(AttachmentError.TOO_MANY_UPLOADS, message, AttachmentProblem(retryAfter = retryAfter))
 
         private fun notFound() = AttachmentException(AttachmentError.NOT_FOUND, "There is no such attachment")
 

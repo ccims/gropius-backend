@@ -1,7 +1,6 @@
 package gropius.service.attachment
 
 import gropius.model.attachment.AttachmentGraph.ACCESS
-import gropius.model.attachment.AttachmentGraph.CLEANUP
 import gropius.model.attachment.AttachmentGraph.CONTENT_REMOVED
 import gropius.model.attachment.AttachmentGraph.EVER_REFERENCED
 import gropius.model.attachment.AttachmentGraph.REFERENCE
@@ -12,7 +11,6 @@ import gropius.model.attachment.AttachmentGraph.SYNC_LINK
 import gropius.model.attachment.AttachmentGraph.SYNC_LINK_ATTACHMENT
 import gropius.model.issue.Issue
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.withTimeout
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.ObjectProvider
@@ -30,10 +28,13 @@ import kotlin.time.toKotlinDuration
  * removed. The object is deleted under the lock, too, so that it cannot be a new one that was stored in the meantime.
  *
  * @param database used for all changes
+ * @param objects used to check that the storage belongs to the database, and for objects without an attachment
  * @param blobStore the storage; without one nothing is removed
  */
 @Component
-class AttachmentCleanup(private val database: AttachmentDatabase, blobStore: ObjectProvider<BlobStore>) {
+class AttachmentCleanup(
+    private val database: AttachmentDatabase, private val objects: AttachmentObjects, blobStore: ObjectProvider<BlobStore>
+) {
 
     private val logger = LoggerFactory.getLogger(AttachmentCleanup::class.java)
     private val blobs: BlobStore? = blobStore.ifAvailable
@@ -45,6 +46,7 @@ class AttachmentCleanup(private val database: AttachmentDatabase, blobStore: Obj
      */
     suspend fun run(now: OffsetDateTime = OffsetDateTime.now()) {
         val blobs = blobs ?: return
+        if (!objects.belongToDatabase(blobs, now)) return
         deleteLinksOfDeletedProjects()
         markBindings(now)
         markAttachments(now)
@@ -52,7 +54,7 @@ class AttachmentCleanup(private val database: AttachmentDatabase, blobStore: Obj
         removeAttachments(now)
         deleteObjects(blobs)
         deleteNodes(now)
-        if (claimSearch(now)) deleteUnknownObjects(blobs, now)
+        objects.removeUnknown(blobs, now)
     }
 
     /**
@@ -163,7 +165,7 @@ class AttachmentCleanup(private val database: AttachmentDatabase, blobStore: Obj
         WHERE text CONTAINS ${'$'}reference
         RETURN t.id AS id, text
         """, "issue" to issue, "id" to id, "reference" to AttachmentReference.of(id)
-    ).filter { id in AttachmentText.ids(it["text"] as String) }.map { it["id"] as String }
+    ).filter { id in AttachmentReference.findIn(it["text"] as String) }.map { it["id"] as String }
 
     /** Attachments that belong to no issue become `REMOVED` */
     private suspend fun removeAttachments(now: OffsetDateTime) {
@@ -228,39 +230,6 @@ class AttachmentCleanup(private val database: AttachmentDatabase, blobStore: Obj
         }
     }
 
-    /** The search for unknown objects reads the whole bucket: once a day, by one instance */
-    private suspend fun claimSearch(now: OffsetDateTime): Boolean = database.transaction {
-        database.query(
-            """
-            MERGE (c:$CLEANUP {key: 'objects'}) SET c.lock = true REMOVE c.lock
-            WITH c WHERE c.lastRun IS NULL OR c.lastRun < ${'$'}before
-            SET c.lastRun = ${'$'}now RETURN c.key
-            """, "now" to now, "before" to now - SEARCH_INTERVAL
-        ).isNotEmpty()
-    }
-
-    /** Objects without a node, left behind by a crash. A node is created before its object and ids are never used again. */
-    private suspend fun deleteUnknownObjects(blobs: BlobStore, now: OffsetDateTime) {
-        val chunk = mutableListOf<String>()
-        suspend fun check() {
-            val known = database.query("MATCH (a:Attachment) WHERE a.id IN ${'$'}ids RETURN a.id AS id", "ids" to chunk)
-                .map { it["id"] }.toSet()
-            for (id in chunk - known) {
-                logger.info("Deleting object without an attachment: {}", id)
-                blobs.delete(AttachmentService.key(id as String))
-            }
-            chunk.clear()
-        }
-        blobs.list(AttachmentService.KEY_PREFIX)
-            .filter { it.lastModified < (now - KEEP_UNKNOWN_OBJECT).toInstant() }
-            .collect {
-                val id = it.key.removePrefix(AttachmentService.KEY_PREFIX)
-                if (AttachmentReference.isId(id)) chunk += id
-                if (chunk.size == 500) check()
-            }
-        check()
-    }
-
     /** A failure concerns one item, unless the storage does not answer at all */
     private suspend fun each(items: List<Map<String, Any?>>, block: suspend (Map<String, Any?>) -> Unit) {
         for (item in items) {
@@ -279,14 +248,12 @@ class AttachmentCleanup(private val database: AttachmentDatabase, blobStore: Obj
         /** An upload that did not finish */
         val KEEP_PENDING: Duration = Duration.ofHours(1)
 
-        /** An upload that was never used in a text */
-        val KEEP_NEVER_REFERENCED: Duration = Duration.ofHours(24)
+        /** An upload that was never used in a text. Long enough for a draft that is finished some days later. */
+        val KEEP_NEVER_REFERENCED: Duration = Duration.ofDays(7)
 
         /** Covers undo, merges and held changes of the sync */
         val KEEP_UNREFERENCED: Duration = Duration.ofDays(30)
         val KEEP_REMOVED: Duration = Duration.ofHours(1)
-        val KEEP_UNKNOWN_OBJECT: Duration = Duration.ofHours(24)
-        private val SEARCH_INTERVAL = Duration.ofHours(24)
         private val DELETE_TIMEOUT = Duration.ofSeconds(30)
 
         private fun used(issue: String) = "EXISTS { MATCH ($issue)-[:${Issue.BODY}|${Issue.ISSUE_COMMENT}]->(t)" +

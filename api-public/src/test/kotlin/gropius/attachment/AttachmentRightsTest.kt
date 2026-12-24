@@ -8,6 +8,8 @@ import gropius.repository.issue.IssueRepository
 import kotlinx.coroutines.reactor.awaitSingle
 import kotlinx.coroutines.runBlocking
 import org.springframework.beans.factory.annotation.Autowired
+import tools.jackson.databind.JsonNode
+import java.time.Duration
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -148,13 +150,75 @@ class AttachmentRightsTest : AttachmentTestBase() {
         assertEquals(listOf(200, 404), listOf(author, reader).map { status(it, image) })
     }
 
+    /** Texts that a program reading Markdown may take for code, a comment or something too large to look at */
     @Test
-    fun `texts in code or with broken references bind nothing`() {
+    fun `an image counts wherever it is in the text`() {
+        val user = createUser()
+        val reader = createUser()
+        val project = createProject(user, reader)
+        val texts = listOf<(Image) -> String>(
+            { "```npm test``` fails\n\n${it.markdown}" },
+            { "It`s broken. ${it.markdown} That`s all" },
+            { "- item\n\n  ```\n  code\n    ```\n\n${it.markdown}" },
+            { "`<!--` starts a comment\n\n${it.markdown}\n\nand `-->` ends it" },
+            { "\\`not code ${it.markdown} \\`" },
+            { "\u001b[31m[ERROR]\u001b[0m [main] a[0][1]: [x](\n".repeat(60) + it.markdown },
+            { "![a][1]\n\n[1]: gropius-attachment:${it.id}" },
+            { "![a](gropius-attachment:${it.id} (title))" },
+            { "![a](\ngropius-attachment:${it.id})" },
+            { "`${it.markdown}`" }
+        )
+        val images = texts.map { text -> upload(user).also { createIssue(user, text(it), project) } }
+        assertEquals(List(texts.size) { 200 }, images.map { status(reader, it) })
+        cleanUpAfter(Duration.ofDays(1000))
+        assertEquals(List(texts.size) { 200 }, images.map { status(reader, it) })
+    }
+
+    @Test
+    fun `broken references bind nothing`() {
         val user = createUser()
         val image = upload(user)
-        val issue = createIssue(user, "`${image.markdown}` ![x](gropius-attachment:${image.id.uppercase()}) ![x](gropius-attachment:x)", createProject(user))
+        val issue = createIssue(user, "![x](gropius-attachment:${image.id.uppercase()}) ![x](gropius-attachment:x) ${image.id}", createProject(user))
         comment(user, issue, "![x](gropius-attachment:${UUID.randomUUID()})")
         assertTrue(boundTo(issue).isEmpty())
+    }
+
+    @Test
+    fun `saving a text says which of its images are not available`() {
+        val user = createUser()
+        val stranger = createUser()
+        val project = createProject(user, stranger)
+        val (usable, removed) = upload(user) to upload(user)
+        cypher("MATCH (a:Attachment {id: \$id}) SET a.state = 'REMOVED', a.removedAt = datetime(), a.contentRemoved = false", "id" to removed.id)
+        val foreign = upload(createUser())
+        val waiting = Image(runBlocking { operations.createPending("a.png", null) }.id, png())
+        val imsProject = UUID.randomUUID().toString().also { syncLink(waiting, it, owned = false) }
+        val gone = UUID.randomUUID().toString()
+        val text = "${usable.markdown} ${removed.markdown} ${foreign.markdown} ![x](gropius-attachment:$gone)"
+        val missing = setOf(removed.id, foreign.id, gone)
+        val field = "unavailableAttachments"
+        fun JsonNode.missing() = path(field).also { assertTrue(it.isArray) }.toList().map { it.asString() }.also { assertEquals(it.size, it.toSet().size) }.toSet()
+
+        val issue = createIssue(user, "x", project)
+        assertEquals(emptySet(), mutate(user, "updateBody", "body { $field }", mapOf("id" to issue.bodyId, "body" to usable.markdown)).path("body").missing())
+        assertEquals(missing, mutate(user, "updateBody", "body { $field }", mapOf("id" to issue.bodyId, "body" to text)).path("body").missing())
+        val comment = mutate(user, "createIssueComment", "issueComment { id $field }", mapOf("issue" to issue.id, "body" to text)).path("issueComment")
+        assertEquals(missing, comment.missing())
+        val edit = mapOf("id" to comment.path("id").asString(), "body" to "$text!")
+        assertEquals(missing, mutate(user, "updateIssueComment", "issueComment { $field }", edit).path("issueComment").missing())
+        val created = createIssue(user, text, project)
+        fun ask(who: User) = graphql(who, "query(\$id: ID!) { node(id: \$id) { ... on Issue { body { $field } } } }", mapOf("id" to created.id)).path("node").path("body")
+        assertEquals(missing, ask(user).missing())
+        assertEquals(missing, ask(stranger).missing())
+
+        // the content of a tracker's image comes later
+        cypher("MATCH (i:Issue {id: \$id})-[:BODY]->(b) SET i.bodyBody = \$text, b.bodyProvenanceKind = 'IMPORTED'", "id" to created.id, "text" to waiting.markdown)
+        runBlocking { operations.bind(issueRepository.findById(created.id).awaitSingle(), AttachmentWriter.Sync(imsProject)) }
+        assertEquals(emptySet(), ask(stranger).missing())
+        // a deleted comment has no text
+        mutate(user, "deleteIssueComment", "issueComment { id }", mapOf("id" to comment.path("id").asString()))
+        val deleted = graphql(user, "query(\$id: ID!) { node(id: \$id) { ... on IssueComment { $field } } }", mapOf("id" to comment.path("id").asString()))
+        assertEquals(emptySet(), deleted.path("node").missing())
     }
 
     @Test

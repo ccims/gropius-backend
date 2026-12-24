@@ -75,10 +75,12 @@ class AttachmentHandler(
         if (announced.isPresent && announced.asLong > limits.maxBytes + MULTIPART_OVERHEAD) {
             throw AttachmentException(AttachmentError.TOO_LARGE, "The file is larger than ${limits.maxBytes} bytes")
         }
-        val data = try {
-            receive(request) { name, content -> attachmentService.upload(user, name, content) }
-        } catch (e: Exception) {
-            throw if (generateSequence<Throwable>(e) { it.cause }.any(::isBrokenRequest)) invalidUpload() else e
+        val data = attachmentService.limitUploads(user) {
+            try {
+                receive(request) { name, content -> attachmentService.upload(user, name, content) }
+            } catch (e: Exception) {
+                throw if (generateSequence<Throwable>(e) { it.cause }.any(::isBrokenRequest)) invalidUpload() else e
+            }
         }
         ServerResponse.created(URI("/attachments/${data.id}")).header(HttpHeaders.CACHE_CONTROL, "no-store")
             .bodyValueAndAwait(UploadedAttachment(data))

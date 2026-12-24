@@ -24,6 +24,9 @@ enum class AttachmentError(val status: Int) {
     TYPE_NOT_ALLOWED(415),
     TOO_MANY_UPLOADS(429),
 
+    /** The storage has reached a limit that the admin has set */
+    QUOTA(507),
+
     /** No storage is configured, or it does not answer */
     STORAGE_UNAVAILABLE(503)
 }

@@ -24,6 +24,18 @@ class AttachmentDatabase(
         transactionManager, DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW)
     )
 
+    @Volatile
+    private var prepared = false
+
+    /** Makes sure that there is only one node [AttachmentGraph.CLEANUP] per key. Must not be called in a transaction. */
+    suspend fun prepare() {
+        if (prepared) return
+        transaction {
+            query("CREATE CONSTRAINT attachment_cleanup_key IF NOT EXISTS FOR (c:${AttachmentGraph.CLEANUP}) REQUIRE c.key IS UNIQUE")
+        }
+        prepared = true
+    }
+
     /** Runs a statement in the current transaction, if there is one */
     suspend fun query(cypher: String, vararg parameters: Pair<String, Any?>): List<Map<String, Any?>> {
         @Suppress("UNCHECKED_CAST") // null is allowed, but not declared

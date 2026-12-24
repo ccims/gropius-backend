@@ -22,9 +22,11 @@ import java.nio.file.Files
 import java.time.Duration
 import java.time.OffsetDateTime
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.imageio.ImageIO
 import kotlin.random.Random
 import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.assertEquals
 
 /**
@@ -43,6 +45,12 @@ abstract class AttachmentTestBase : ApiPublicTestBase() {
 
     @Autowired
     lateinit var blobs: TestBlobStore
+
+    /** The database may be the one of an earlier run, whose storage was another directory */
+    @BeforeTest
+    fun newStorage() {
+        if (isNew.getAndSet(false)) cypher("MATCH (n:AttachmentCleanup|AttachmentUnknownObject) DELETE n")
+    }
 
     @AfterTest
     fun resetStorage() {
@@ -101,6 +109,7 @@ abstract class AttachmentTestBase : ApiPublicTestBase() {
 
     companion object {
         private const val BOUNDARY = "img-boundary"
+        private val isNew = AtomicBoolean(true)
 
         fun picture(format: String, width: Int = 40, height: Int = 30): ByteArray {
             val image = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
