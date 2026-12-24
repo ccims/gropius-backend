@@ -1,5 +1,5 @@
 {
-    "conventions": "Shared by gropius-sync (sync-core), gropius-backend (core) and gropius-frontend; the three files are byte-identical, gropius-sync is the source. addresses: reference -> id. scan: links and images in the order of their start, address = the text at the reported position. links: text <-> text with links to Gropius, both ways. readLinks: links -> text, one way. rewrite: every address in the map is replaced. The backend runs addresses and scan, the frontend addresses.",
+    "conventions": "Shared by gropius-sync (sync-core), gropius-backend (core) and gropius-frontend; the three files are byte-identical, gropius-sync is the source. addresses: reference -> id. scan: links and images in the order of their start, address = the text at the reported position; of a definition (`[1]: x`) label is the one between its brackets. links: text <-> text with links to Gropius, both ways. readLinks: links -> text, one way. rewrite: every address in the map is replaced. scan, links, readLinks and rewrite are about replacing addresses. Binding an attachment to an issue is not: it counts every literal reference in a text, also in code and comments; `rewriteOnly` marks the cases of scan where that is not the same. In doubt an image is found, so that none is lost. sync-core runs all sections, the frontend addresses, the backend addresses and the references in the texts of scan.",
     "publicUrl": "https://gropius.example.org",
     "addresses": [
         {
@@ -139,12 +139,14 @@
         {
             "name": "data-src is not src",
             "text": "<img data-src=\"gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11\">",
-            "found": []
+            "found": [],
+            "rewriteOnly": true
         },
         {
             "name": "other tag",
             "text": "<imgx src=\"gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11\">",
-            "found": []
+            "found": [],
+            "rewriteOnly": true
         },
         {
             "name": "linked image",
@@ -215,12 +217,14 @@
                     "address": "gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b",
                     "label": "b"
                 }
-            ]
+            ],
+            "rewriteOnly": true
         },
         {
             "name": "longer code span",
             "text": "``![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11) ` ``",
-            "found": []
+            "found": [],
+            "rewriteOnly": true
         },
         {
             "name": "unclosed backtick",
@@ -242,12 +246,14 @@
                     "address": "gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b",
                     "label": "b"
                 }
-            ]
+            ],
+            "rewriteOnly": true
         },
         {
             "name": "fence never closed",
             "text": "~~~\n![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)",
-            "found": []
+            "found": [],
+            "rewriteOnly": true
         },
         {
             "name": "HTML comment",
@@ -258,12 +264,14 @@
                     "address": "gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b",
                     "label": "b"
                 }
-            ]
+            ],
+            "rewriteOnly": true
         },
         {
             "name": "escaped bracket",
             "text": "\\[a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11) !\\[a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)",
-            "found": []
+            "found": [],
+            "rewriteOnly": true
         },
         {
             "name": "escaped exclamation mark",
@@ -277,19 +285,27 @@
             ]
         },
         {
-            "name": "reference style is not found",
+            "name": "reference style, letters",
             "text": "![a][b]\n\n[b]: gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
-            "found": []
+            "found": [
+                {
+                    "kind": "IMAGE_DEFINITION",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "b"
+                }
+            ]
         },
         {
             "name": "blank line in the label",
             "text": "![a\n\nb](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)",
-            "found": []
+            "found": [],
+            "rewriteOnly": true
         },
         {
             "name": "space before the address bracket",
             "text": "![a] (gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)",
-            "found": []
+            "found": [],
+            "rewriteOnly": true
         },
         {
             "name": "no address",
@@ -315,7 +331,8 @@
         {
             "name": "unclosed",
             "text": "![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
-            "found": []
+            "found": [],
+            "rewriteOnly": true
         },
         {
             "name": "emoji before (UTF-16 positions)",
@@ -343,6 +360,410 @@
             "name": "plain text",
             "text": "no images here",
             "found": []
+        },
+        {
+            "name": "info string with backticks is no fence",
+            "text": "```a`b\n![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)\n\n![b](gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b)",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a"
+                },
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b",
+                    "label": "b"
+                }
+            ]
+        },
+        {
+            "name": "code span ends at a blank line",
+            "text": "a ` b\n\n![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)\n\nc ` d",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a"
+                }
+            ]
+        },
+        {
+            "name": "code span over a line break",
+            "text": "a `b\n![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11) c` ![b](gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b)",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b",
+                    "label": "b"
+                }
+            ],
+            "rewriteOnly": true
+        },
+        {
+            "name": "escaped backticks",
+            "text": "\\`![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)\\` \\``![b](gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b)`",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a"
+                }
+            ],
+            "rewriteOnly": true
+        },
+        {
+            "name": "backtick in the label",
+            "text": "![a`](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11) `x",
+            "found": [],
+            "rewriteOnly": true
+        },
+        {
+            "name": "backtick in the title",
+            "text": "![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11 \"`\") ![b](gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b) `",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a"
+                },
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b",
+                    "label": "b"
+                }
+            ]
+        },
+        {
+            "name": "backtick in a tag",
+            "text": "<a title=\"`\">![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11) `",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a"
+                }
+            ]
+        },
+        {
+            "name": "fence in a list item, closed with its indent",
+            "text": "1. x\n   ```\n   ![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)\n   ```\n   ![b](gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b)",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b",
+                    "label": "b"
+                }
+            ],
+            "rewriteOnly": true
+        },
+        {
+            "name": "fence in a list item, closed four columns in",
+            "text": "- - x\n    ```\n    code\n    ```\n    ![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a"
+                }
+            ]
+        },
+        {
+            "name": "fence ends with its list item",
+            "text": "- ```\n  ![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)\n\n![b](gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b)",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b",
+                    "label": "b"
+                }
+            ],
+            "rewriteOnly": true
+        },
+        {
+            "name": "fence in a quote",
+            "text": "> ```\n> ![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)\n![b](gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b)",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b",
+                    "label": "b"
+                }
+            ],
+            "rewriteOnly": true
+        },
+        {
+            "name": "code span does not leave a list item",
+            "text": "- a `b\n- ![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11) `c",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a"
+                }
+            ]
+        },
+        {
+            "name": "code span does not leave a table cell",
+            "text": "| a | b |\n|---|---|\n| ` | ![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11) |\n| ` | ![b](gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b) |",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a"
+                },
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b",
+                    "label": "b"
+                }
+            ]
+        },
+        {
+            "name": "code span does not leave a heading",
+            "text": "# a `b\n![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11) `c",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a"
+                }
+            ]
+        },
+        {
+            "name": "start of a comment in code",
+            "text": "`<!--` ![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11) -->",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a"
+                }
+            ]
+        },
+        {
+            "name": "start of a comment in a fence",
+            "text": "```\n<!--\n```\n![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)\n-->",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a"
+                }
+            ]
+        },
+        {
+            "name": "comment without end",
+            "text": "<!-- ![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a"
+                }
+            ]
+        },
+        {
+            "name": "empty comments",
+            "text": "<!--> ![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11) <!---> ![b](gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b) -->",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a"
+                },
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b",
+                    "label": "b"
+                }
+            ]
+        },
+        {
+            "name": "comment over a blank line",
+            "text": "<!--\n\n![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)\n-->\n\n![b](gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b)",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b",
+                    "label": "b"
+                }
+            ],
+            "rewriteOnly": true
+        },
+        {
+            "name": "indented code",
+            "text": "a\n\n    ![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)",
+            "found": [],
+            "rewriteOnly": true
+        },
+        {
+            "name": "title in parentheses",
+            "text": "![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11 (t))",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a"
+                }
+            ]
+        },
+        {
+            "name": "title in single quotes on the next line",
+            "text": "![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11\n't')",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a"
+                }
+            ]
+        },
+        {
+            "name": "line break before the address",
+            "text": "![a](\ngropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a"
+                }
+            ]
+        },
+        {
+            "name": "line break before the address, in a quote",
+            "text": "> ![a](\n> gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a"
+                }
+            ]
+        },
+        {
+            "name": "line break in the label",
+            "text": "![a\nb](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a\nb"
+                }
+            ]
+        },
+        {
+            "name": "no link in a link",
+            "text": "[a [b](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11) c](gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b)",
+            "found": [
+                {
+                    "kind": "LINK",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "b"
+                }
+            ],
+            "rewriteOnly": true
+        },
+        {
+            "name": "ANSI colors",
+            "text": "\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n\u001b[31mERROR\u001b[0m [main] x\n![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a"
+                }
+            ]
+        },
+        {
+            "name": "reference style",
+            "text": "![a][1] and ![a][1]\n\n[1]: gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11 \"t\"",
+            "found": [
+                {
+                    "kind": "IMAGE_DEFINITION",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "1"
+                }
+            ]
+        },
+        {
+            "name": "reference style, collapsed and short",
+            "text": "![Shot][] ![log]\n\n[shot]: <gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11>\n[LOG]:\ngropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b",
+            "found": [
+                {
+                    "kind": "IMAGE_DEFINITION",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "shot"
+                },
+                {
+                    "kind": "IMAGE_DEFINITION",
+                    "address": "gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b",
+                    "label": "LOG"
+                }
+            ]
+        },
+        {
+            "name": "reference style, link",
+            "text": "[a][1]\n\n[1]: gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+            "found": [
+                {
+                    "kind": "LINK_DEFINITION",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "1"
+                }
+            ]
+        },
+        {
+            "name": "reference style, the first definition counts",
+            "text": "![a][1]\n\n[1]: gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11\n[1]: gropius-attachment:a1b2c3d4-0000-4000-8000-00000000000b",
+            "found": [
+                {
+                    "kind": "IMAGE_DEFINITION",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "1"
+                }
+            ],
+            "rewriteOnly": true
+        },
+        {
+            "name": "definition that nothing uses",
+            "text": "a\n\n[1]: gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+            "found": [],
+            "rewriteOnly": true
+        },
+        {
+            "name": "definition in a fence",
+            "text": "![a][1]\n\n```\n[1]: gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11\n```",
+            "found": [],
+            "rewriteOnly": true
+        },
+        {
+            "name": "no definition: in a paragraph",
+            "text": "![a][1]\n[1]: gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+            "found": [],
+            "rewriteOnly": true
+        },
+        {
+            "name": "indented, but the paragraph goes on",
+            "text": "a\n    ![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a"
+                }
+            ]
+        },
+        {
+            "name": "indented, but in a list item",
+            "text": "1. x\n\n    ![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)",
+            "found": [
+                {
+                    "kind": "IMAGE",
+                    "address": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+                    "label": "a"
+                }
+            ]
         }
     ],
     "links": [
@@ -400,6 +821,26 @@
             "name": "escaped exclamation mark before stays",
             "text": "\\!<img src=\"gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11\">",
             "linked": "\\![image](https://gropius.example.org/attachments/3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11#image=PGltZyBzcmM9Ig.Ij4)"
+        },
+        {
+            "name": "reference style",
+            "text": "![a][1] b ![c][1]\n\n[1]: gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11 \"t\"",
+            "linked": "[a][1] b [c][1]\n\n[1]: https://gropius.example.org/attachments/3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11#image \"t\""
+        },
+        {
+            "name": "reference style, a link uses it too: stays",
+            "text": "![a][1] [b][1]\n\n[1]: gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+            "linked": "![a][1] [b][1]\n\n[1]: gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11"
+        },
+        {
+            "name": "reference style, unsafe label: stays",
+            "text": "![@alice][1]\n\n[1]: gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+            "linked": "![@alice][1]\n\n[1]: gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11"
+        },
+        {
+            "name": "reference style, exclamation mark before: stays",
+            "text": "Look!![a][1]\n\n[1]: gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11",
+            "linked": "Look!![a][1]\n\n[1]: gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11"
         }
     ],
     "readLinks": [
@@ -447,6 +888,11 @@
             "name": "in code",
             "linked": "`[a](https://gropius.example.org/attachments/3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11#image)`",
             "text": "`[a](https://gropius.example.org/attachments/3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11#image)`"
+        },
+        {
+            "name": "reference style, a new use on the tracker",
+            "linked": "[a][1] [new][1]\n\n[1]: https://gropius.example.org/attachments/3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11#image",
+            "text": "![a][1] ![new][1]\n\n[1]: gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11"
         }
     ],
     "rewrite": [
@@ -481,6 +927,14 @@
                 "https://github.com/user-attachments/assets/e9131055-f3df-4c2b-9edd-598e9a0d8de2": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11"
             },
             "result": "[![a](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)](gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11)"
+        },
+        {
+            "name": "reference style",
+            "text": "![a][1]\n\n[1]: <https://github.com/user-attachments/assets/e9131055-f3df-4c2b-9edd-598e9a0d8de2>",
+            "map": {
+                "https://github.com/user-attachments/assets/e9131055-f3df-4c2b-9edd-598e9a0d8de2": "gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11"
+            },
+            "result": "![a][1]\n\n[1]: <gropius-attachment:3f0c8a52-6f0e-4c39-9a55-0c3f2b1d7e11>"
         }
     ]
 }
