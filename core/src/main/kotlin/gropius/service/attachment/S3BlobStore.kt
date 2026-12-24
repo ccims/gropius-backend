@@ -1,0 +1,139 @@
+package gropius.service.attachment
+
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.future.await
+import kotlinx.coroutines.reactive.asFlow
+import kotlinx.coroutines.reactive.asPublisher
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
+import software.amazon.awssdk.core.async.AsyncRequestBody
+import software.amazon.awssdk.core.async.AsyncResponseTransformer
+import software.amazon.awssdk.core.checksums.RequestChecksumCalculation
+import software.amazon.awssdk.core.checksums.ResponseChecksumValidation
+import software.amazon.awssdk.http.nio.netty.NettyNioAsyncHttpClient
+import software.amazon.awssdk.regions.Region
+import software.amazon.awssdk.services.s3.S3AsyncClient
+import software.amazon.awssdk.services.s3.model.BucketAlreadyExistsException
+import software.amazon.awssdk.services.s3.model.BucketAlreadyOwnedByYouException
+import software.amazon.awssdk.services.s3.model.GetObjectRequest
+import software.amazon.awssdk.services.s3.model.GetObjectResponse
+import software.amazon.awssdk.services.s3.model.S3Exception
+import java.net.URI
+import java.nio.ByteBuffer
+import java.time.Duration
+import java.util.concurrent.CompletionException
+
+/**
+ * [BlobStore] in one private S3 bucket. Uses only `PutObject`, `GetObject`, `DeleteObject`, `ListObjectsV2` and
+ * `CreateBucket`, and checksums only where S3 requires them, so that every S3 product can be used.
+ *
+ * @param properties the server, the bucket and the keys
+ */
+class S3BlobStore(private val properties: AttachmentStorageProperties.S3) : BlobStore, AutoCloseable {
+
+    private val bucket = properties.bucket
+
+    private val client: S3AsyncClient = S3AsyncClient.builder()
+        .region(Region.of(properties.region))
+        .credentialsProvider(
+            StaticCredentialsProvider.create(AwsBasicCredentials.create(properties.accessKey, properties.secretKey))
+        )
+        .forcePathStyle(true)
+        // newer SDK versions add checksum trailers by default, which not every S3 product accepts
+        .requestChecksumCalculation(RequestChecksumCalculation.WHEN_REQUIRED)
+        .responseChecksumValidation(ResponseChecksumValidation.WHEN_REQUIRED)
+        .httpClientBuilder(
+            NettyNioAsyncHttpClient.builder()
+                .connectionTimeout(Duration.ofSeconds(5))
+                .readTimeout(Duration.ofSeconds(30))
+                .writeTimeout(Duration.ofSeconds(30))
+        )
+        .apply { properties.endpoint?.takeIf { it.isNotBlank() }?.let { endpointOverride(URI.create(it)) } }
+        .build()
+
+    /** The bucket was seen by this instance */
+    @Volatile
+    private var bucketExists = false
+    private val creation = Mutex()
+
+    override suspend fun put(key: String, contentType: String, size: Long, content: Flow<ByteBuffer>) {
+        requireBlobKey(key)
+        storage {
+            ensureBucket()
+            try {
+                client.putObject(
+                    { it.bucket(bucket).key(key).contentType(contentType).contentLength(size) },
+                    AsyncRequestBody.fromPublisher(content.exactly(size).asPublisher())
+                ).await()
+            } catch (e: S3Exception) {
+                if (e.isMissing("NoSuchBucket")) bucketExists = false
+                throw e
+            }
+        }
+    }
+
+    override suspend fun get(key: String): Blob? {
+        requireBlobKey(key)
+        val request = GetObjectRequest.builder().bucket(bucket).key(key).build()
+        return storage {
+            try {
+                val response = client.getObject(request, AsyncResponseTransformer.toPublisher<GetObjectResponse>()).await()
+                Blob(response.response().contentLength(), response.asFlow().catch { throw storageUnavailable(it) })
+            } catch (e: S3Exception) {
+                if (e.isMissing("NoSuchKey", "NoSuchBucket")) null else throw e
+            }
+        }
+    }
+
+    override suspend fun delete(key: String) {
+        requireBlobKey(key)
+        storage {
+            try {
+                client.deleteObject { it.bucket(bucket).key(key) }.await()
+            } catch (e: S3Exception) {
+                if (!e.isMissing("NoSuchKey", "NoSuchBucket")) throw e
+            }
+        }
+    }
+
+    override fun list(prefix: String): Flow<BlobEntry> = flow {
+        val objects = client.listObjectsV2Paginator { it.bucket(bucket).prefix(prefix) }.contents().asFlow()
+        emitAll(objects.map { BlobEntry(it.key(), it.size(), it.lastModified()) })
+    }.catch { e ->
+        // the paginator wraps errors
+        val cause = (e as? CompletionException)?.cause ?: e
+        if (cause !is S3Exception || !cause.isMissing("NoSuchBucket")) throw storageUnavailable(cause)
+    }
+
+    /**
+     * Creates the bucket on the first use, so that the backend can start before the storage. One at a time: while a bucket
+     * is being created, RustFS answers other requests for it with "access denied".
+     */
+    private suspend fun ensureBucket() = if (bucketExists) Unit else creation.withLock {
+        if (bucketExists) return
+        try {
+            client.listObjectsV2 { it.bucket(bucket).maxKeys(1) }.await()
+        } catch (e: S3Exception) {
+            if (!e.isMissing("NoSuchBucket")) throw e
+            try {
+                client.createBucket { it.bucket(bucket) }.await()
+            } catch (_: BucketAlreadyOwnedByYouException) {
+                // created by another instance
+            } catch (_: BucketAlreadyExistsException) {
+                // the same, as some products say it
+            }
+        }
+        bucketExists = true
+    }
+
+    private fun S3Exception.isMissing(vararg codes: String): Boolean =
+        statusCode() == 404 && awsErrorDetails()?.errorCode() in codes
+
+    override fun close() = client.close()
+}
