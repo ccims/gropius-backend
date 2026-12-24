@@ -17,6 +17,12 @@ object ApiSyncFeatures {
      */
     const val COHORT_V1_ENABLED: Boolean = true
 
+    /**
+     * Attachments: register, link and transfer images and other files (gropius-sync `AttachmentSyncApi`). Advertised only
+     * if a storage is configured; not implemented yet.
+     */
+    const val ATTACHMENTS_V1 = "attachments-v1"
+
     /** The advertised features */
     val features: List<String> get() = if (COHORT_V1_ENABLED) listOf(COHORT_V1) else emptyList()
 }
