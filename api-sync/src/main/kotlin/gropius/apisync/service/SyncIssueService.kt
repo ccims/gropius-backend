@@ -336,6 +336,11 @@ class SyncIssueService(
             return relatedIssues.getOrPut(id) { target }
         }
 
+        private val comments = mutableMapOf<String, IssueComment>()
+
+        /** An existing comment of [issue], loaded once per batch: of two instances only the changes of one would be saved */
+        suspend fun comment(id: String): IssueComment = comments.getOrPut(id) { commentOf(issue, id) }
+
         /** The related issue of an existing relation, null if it was deleted */
         suspend fun relatedOf(relation: IssueRelation): Issue? = relation.relatedIssue().value?.let { related(it) }
 
@@ -470,7 +475,7 @@ class SyncIssueService(
                 }
 
                 SyncIncomingChangeType.commentEdited -> {
-                    val comment = commentOf(issue, require(change.commentId, "commentId"))
+                    val comment = batch.comment(require(change.commentId, "commentId"))
                     val newBody = require(change.body, "body")
                     if (newBody != comment.body && editWins(at, comment)) {
                         comment.body = newBody
@@ -484,7 +489,7 @@ class SyncIssueService(
                 }
 
                 SyncIncomingChangeType.commentDeleted -> {
-                    val comment = commentOf(issue, require(change.commentId, "commentId"))
+                    val comment = batch.comment(require(change.commentId, "commentId"))
                     if (!comment.isCommentDeleted) {
                         comment.isCommentDeleted = true
                         setBodyProvenance(comment, prov)
