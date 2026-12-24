@@ -5,6 +5,7 @@ import gropius.model.attachment.Attachment
 import gropius.model.attachment.AttachmentGraph.ACCESS
 import gropius.model.attachment.AttachmentGraph.CLEANUP
 import gropius.model.attachment.AttachmentGraph.CONTENT_REMOVED
+import gropius.model.attachment.AttachmentGraph.DISCARDED
 import gropius.model.attachment.AttachmentGraph.EVER_REFERENCED
 import gropius.model.attachment.AttachmentGraph.LOCK
 import gropius.model.attachment.AttachmentGraph.REFERENCE
@@ -326,13 +327,19 @@ class AttachmentService(
         throw notFound()
     }
 
-    /** Removes an upload that failed. What cannot be removed now is removed by the clean-up, for which the node has to stay. */
+    /**
+     * Removes an upload that failed. What cannot be removed now is removed by the clean-up, for which the node has to stay.
+     * The id is remembered, because the storage may still complete the upload later.
+     */
     private suspend fun discard(id: String) {
         val deleted = attempt("delete object of $id") {
             withTimeoutOrNull(DISCARD_TIMEOUT.toKotlinDuration()) { requireBlobs().delete(key(id)) } ?: throw storageUnavailable()
         }
         if (deleted) attempt("delete attachment $id") {
-            database.query("MATCH (a:Attachment {id: ${'$'}id, state: 'PENDING'}) DETACH DELETE a", "id" to id)
+            database.query(
+                "MATCH (a:Attachment {id: ${'$'}id, state: 'PENDING'}) DETACH DELETE a CREATE (:$DISCARDED {id: ${'$'}id, at: ${'$'}now})",
+                "id" to id, "now" to OffsetDateTime.now()
+            )
         }
     }
 

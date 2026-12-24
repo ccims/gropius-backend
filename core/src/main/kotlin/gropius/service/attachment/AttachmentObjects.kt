@@ -1,6 +1,7 @@
 package gropius.service.attachment
 
 import gropius.model.attachment.AttachmentGraph.CLEANUP
+import gropius.model.attachment.AttachmentGraph.DISCARDED
 import gropius.model.attachment.AttachmentGraph.TOKEN
 import gropius.model.attachment.AttachmentGraph.UNKNOWN_OBJECT
 import kotlinx.coroutines.flow.flowOf
@@ -21,13 +22,14 @@ import java.util.UUID
  *
  * - Database and storage both have a mark, `<installation id>:<token>`. The token changes about hourly, so that an older
  *   copy of either side is recognised as well.
- * - Every object has a token that says which database wrote it, see [uploadToken]. Only its own are ever deleted without a node.
+ * - Every object has a token that says which database wrote it, see [uploadToken]. Without a node, only its own are ever
+ *   deleted, and those of uploads it gave up itself: the storage may complete these after the backend has forgotten the token.
  *
  * If the marks do not fit, if another database wrote something, or if a large part of the storage is unknown to the
  * database, nothing at all is deleted until an admin confirms that this is right, with the code in the log.
  *
  * `(:AttachmentCleanup {key: 'objects', installationId, token, nextToken, changedAt, lastRun})`, `(:AttachmentToken {id})`,
- * `(:AttachmentUnknownObject {id, since, token, confirmed})`
+ * `(:AttachmentUnknownObject {id, since, token, confirmed})`, `(:AttachmentDiscarded {id, at})`
  *
  * @param database used for all queries
  * @param properties used to get the confirmation of the admin
@@ -141,9 +143,12 @@ class AttachmentObjects(
             // gone if somebody else has just deleted both the attachment and the object
             tokens[id] = token ?: (blobs.get(AttachmentService.key(id)) ?: continue).token ?: ""
         }
-        val own = database.query("MATCH (t:$TOKEN) WHERE t.id IN ${'$'}ids RETURN t.id AS id", "ids" to tokens.values.distinct())
+        val ownTokens = database.query("MATCH (t:$TOKEN) WHERE t.id IN ${'$'}ids RETURN t.id AS id", "ids" to tokens.values.distinct())
             .map { it["id"] }.toSet()
-        val foreign = open.count { it in tokens && tokens[it] !in own }
+        val discarded = database.query("MATCH (d:$DISCARDED) WHERE d.id IN ${'$'}ids RETURN d.id AS id", "ids" to tokens.keys.toList())
+            .map { it["id"] }.toSet()
+        val own = tokens.filter { (id, token) -> token in ownTokens || id in discarded }.keys
+        val foreign = open.count { it in tokens && it !in own }
         if (foreign > 0 && !confirmed) {
             val reason = "the storage has $foreign images that another database wrote, probably a copy of this one or a newer one " +
                     "than the backup that was restored"
@@ -161,9 +166,13 @@ class AttachmentObjects(
                 """,
                 "objects" to tokens.map { (id, token) -> mapOf("id" to id, "token" to token) }, "now" to now, "confirmed" to confirmed
             )
+            database.query(
+                "MATCH (d:$DISCARDED) WHERE d.at < ${'$'}before AND NOT d.id IN ${'$'}ids DELETE d",
+                "before" to now - KEEP_DISCARDED, "ids" to tokens.keys.toList()
+            )
         }
-        for ((id, token) in tokens) {
-            if (noted[id]?.get("due") != true || token !in own) continue
+        for (id in own) {
+            if (noted[id]?.get("due") != true) continue
             logger.info("Deleting an object that was unknown for {} days: {}", KEEP.toDays(), id)
             blobs.delete(AttachmentService.key(id))
             database.query("MATCH (u:$UNKNOWN_OBJECT {id: ${'$'}id}) DELETE u", "id" to id)
@@ -255,6 +264,9 @@ class AttachmentObjects(
 
         /** Time to notice that something is wrong, and to restore the right database */
         val KEEP: Duration = Duration.ofDays(7)
+
+        /** Much longer than any storage needs to complete an upload */
+        val KEEP_DISCARDED: Duration = Duration.ofDays(30)
         val SEARCH_INTERVAL: Duration = Duration.ofHours(24)
 
         /** Longer than any clean-up of another instance needs between reading the two marks */

@@ -62,6 +62,12 @@ object AttachmentGraph {
     /** Property `id`: a token this database gave to uploads, and does not use any more */
     const val TOKEN = "AttachmentToken"
 
+    /**
+     * Properties `id`, `at`: an upload that was given up and whose Attachment was deleted. The storage may still complete
+     * it. Nobody ever got the id, so an object with it is of no use, whichever database looks at it.
+     */
+    const val DISCARDED = "AttachmentDiscarded"
+
     /** An object in the storage without an Attachment, and since when it is known to be one */
     const val UNKNOWN_OBJECT = "AttachmentUnknownObject"
 

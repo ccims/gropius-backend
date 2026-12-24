@@ -49,7 +49,7 @@ abstract class AttachmentTestBase : ApiPublicTestBase() {
     /** The database may be the one of an earlier run, whose storage was another directory */
     @BeforeTest
     fun newStorage() {
-        if (isNew.getAndSet(false)) cypher("MATCH (n:AttachmentCleanup|AttachmentUnknownObject|AttachmentToken) DELETE n")
+        if (isNew.getAndSet(false)) cypher("MATCH (n:AttachmentCleanup|AttachmentUnknownObject|AttachmentToken|AttachmentDiscarded) DELETE n")
     }
 
     @AfterTest

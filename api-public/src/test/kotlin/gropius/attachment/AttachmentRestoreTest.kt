@@ -263,6 +263,72 @@ class AttachmentRestoreTest : AttachmentTestBase() {
         assertEquals(3, codes(output).size)
     }
 
+    /**
+     * An upload whose PUT is completed by the storage after it was given up. The backend restarts before its token is
+     * finished, so the database never gets to know it.
+     *
+     * @return the id of the object that is left
+     */
+    private fun lateObject(): String {
+        // another test may have told the database the current one
+        ReflectionTestUtils.setField(attachmentObjects, "uploadToken", null)
+        val user = createUser()
+        var id: String? = null
+        blobs.onPut = { written ->
+            if (!written) {
+                id = database.query("MATCH (:GropiusUser {id: \$id})<-[:UPLOADED_BY]-(a) RETURN a.id AS id", "id" to user.id)
+                    .single()["id"] as String
+                throw AttachmentException(AttachmentError.STORAGE_UNAVAILABLE, "timeout")
+            }
+        }
+        assertEquals(503, uploadRaw(user.token, png()).statusCode())
+        blobs.onPut = {}
+        val token = runBlocking { attachmentObjects.uploadToken() }
+        runBlocking { blobs.put(AttachmentService.key(id!!), "image/png", 3, byteArrayOf(1, 2, 3).asFlow(), token) }
+        ReflectionTestUtils.setField(attachmentObjects, "uploadToken", null)
+        assertEquals(0, cypher("MATCH (t:AttachmentToken {id: \$t}) RETURN t", "t" to token).size)
+        assertEquals(0, cypher("MATCH (a:Attachment {id: \$id}) RETURN a", "id" to id).size)
+        return id!!
+    }
+
+    @Test
+    fun `an object that arrives after its upload was given up does not stop the clean-up`(output: CapturedOutput) {
+        val late = lateObject()
+        val unused = upload(createUser())
+        cleanUpAfter(day.multipliedBy(2))
+        cleanUpAfter(day.multipliedBy(8))
+        assertEquals(REMOVED, state(unused))
+        assertTrue(objectExists(late))
+        cleanUpAfter(day.multipliedBy(10))
+        assertFalse(objectExists(late))
+        assertEquals(emptyList(), codes(output))
+        // and it is not remembered for ever
+        fun remembered() = cypher("MATCH (d:AttachmentDiscarded {id: \$id}) RETURN d", "id" to late).size
+        assertEquals(1, remembered())
+        cleanUpAfter(day.multipliedBy(32))
+        assertEquals(0, remembered())
+    }
+
+    @Test
+    fun `a copy that sees only one or two objects of the original deletes nothing, either`(output: CapturedOutput) {
+        val draft = upload(createUser())
+        val images = mutableListOf<Image>()
+        try {
+            for (count in 1..2) {
+                // the copy also has an own one, for which it would not stop
+                lateObject()
+                images += upload(createUser())
+                cypher("MATCH (a:Attachment) WHERE a.id IN \$ids SET a:Hidden REMOVE a:Attachment", "ids" to images.map { it.id })
+                for (days in listOf(2L, 9, 18, 40)) cleanUpAfter(day.multipliedBy(days))
+                assertEquals(emptyList(), images.filterNot { objectExists(it.id) }.map { it.id })
+                assertEquals(STORED, state(draft))
+                assertEquals(4 * count, codes(output).size)
+            }
+        } finally {
+            cypher("MATCH (a:Hidden) SET a:Attachment REMOVE a:Hidden")
+        }
+    }
+
     @Test
     fun `the token of an upload is unknown to the database until it is not used any more`() {
         fun known(token: String) = cypher("MATCH (t:AttachmentToken {id: \$t}) RETURN t", "t" to token).isNotEmpty()

@@ -48,7 +48,7 @@ abstract class AttachmentSyncTestBase : ApiSyncTestBase() {
     /** The database may be the one of an earlier run, whose storage was another directory */
     @BeforeEach
     fun newStorage() {
-        if (isNew.getAndSet(false)) cypher("MATCH (n:AttachmentCleanup|AttachmentUnknownObject|AttachmentToken) DELETE n")
+        if (isNew.getAndSet(false)) cypher("MATCH (n:AttachmentCleanup|AttachmentUnknownObject|AttachmentToken|AttachmentDiscarded) DELETE n")
     }
 
     val port: Int get() = environment.getProperty("local.server.port")!!.toInt()
