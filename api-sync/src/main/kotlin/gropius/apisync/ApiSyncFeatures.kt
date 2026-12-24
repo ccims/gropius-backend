@@ -18,11 +18,16 @@ object ApiSyncFeatures {
     const val COHORT_V1_ENABLED: Boolean = true
 
     /**
-     * Attachments: register, link and transfer images and other files (gropius-sync `AttachmentSyncApi`). Advertised only
-     * if a storage is configured; not implemented yet.
+     * Attachments: register, link and transfer images (gropius-sync `AttachmentSyncApi`). Advertised while a storage is
+     * configured, whether or not it answers right now: the engine stops projects whose feature disappears.
      */
     const val ATTACHMENTS_V1 = "attachments-v1"
 
-    /** The advertised features */
-    val features: List<String> get() = if (COHORT_V1_ENABLED) listOf(COHORT_V1) else emptyList()
+    /**
+     * The advertised features
+     *
+     * @param attachments true if a storage for attachments is configured
+     */
+    fun features(attachments: Boolean): List<String> =
+        listOfNotNull(COHORT_V1.takeIf { COHORT_V1_ENABLED }, ATTACHMENTS_V1.takeIf { attachments })
 }

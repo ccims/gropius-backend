@@ -264,10 +264,11 @@ class ApiSyncFoldVectorsTest : ApiSyncTestBase() {
             input.putIfAbsent("open", true)
             input.putIfAbsent("changes", emptyList<Any>())
             if (error != null) {
-                val before = issueCount()
+                val origin = input["origin"]
+                val before = issueCount(origin)
                 val result = graphqlRaw(IMPORT, mapOf("projectId" to project, "input" to input))
                 assertTrue(hasErrors(result), "import must fail: $error")
-                assertEquals(before, issueCount(), "failed import created an issue ($error)")
+                assertEquals(before, issueCount(origin), "failed import created an issue ($error)")
                 assertTrue(linkByNative(project, nativeId).isNull, "failed import created a link ($error)")
                 return
             }
@@ -451,7 +452,9 @@ class ApiSyncFoldVectorsTest : ApiSyncTestBase() {
             mapOf("p" to projectId, "n" to nativeId)
         ).path("syncLinkByNative")
 
-        private fun issueCount(): Long = cypher("MATCH (i:Issue) RETURN count(i) AS c").single()["c"] as Long
+        /** Not all issues: other tests may use the same database at the same time */
+        private fun issueCount(origin: Any?): Long =
+            cypher("MATCH (i:Issue {origin: \$origin}) RETURN count(i) AS c", mapOf("origin" to origin)).single()["c"] as Long
 
         private fun hasErrors(result: JsonNode) = !result.path("errors").isMissingNode && !result.path("errors").isEmpty
 

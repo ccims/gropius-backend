@@ -4,6 +4,7 @@ import gropius.apisync.dto.*
 import gropius.model.sync.*
 import gropius.model.sync.SyncGraph
 import gropius.model.architecture.IMSProject
+import gropius.model.attachment.AttachmentGraph
 import gropius.service.sync.SyncActionService
 import gropius.service.sync.SyncReadService
 import kotlinx.coroutines.reactor.awaitSingle
@@ -56,6 +57,7 @@ data class LinkData(
  * - `(:GropiusSyncInstance {key: 'instance', instanceId})`.
  * - `(:SyncImsType {imsType})-[:SYNC_IMS_TYPE_TEMPLATE]->(:IMSTemplate)`.
  * - `(:SyncAction {...})-[:SYNC_ACTION_PROJECT]->(:IMSProject)`, managed by core `SyncActionService` (indices here).
+ * - `(:SyncAttachmentLink {...})-[:SYNC_ATTACHMENT]->(:Attachment)`, see [SyncAttachmentStore] (constraints here).
  * - scope: `(:IMSProject)-[:SYNC_SCOPE]->(:Trackable)` (core relation, cohort sync).
  *
  * @param client used to execute Cypher
@@ -97,6 +99,9 @@ class SyncStore(private val client: ReactiveNeo4jClient, private val objectMappe
             "CREATE INDEX sync_notification_project IF NOT EXISTS FOR (n:${SyncGraph.NOTIFICATION}) ON (n.projectId)",
             "CREATE INDEX sync_notification_issue IF NOT EXISTS FOR (n:${SyncGraph.NOTIFICATION}) ON (n.issueId)",
             "CREATE CONSTRAINT sync_ims_user_key IF NOT EXISTS FOR (u:IMSUser) REQUIRE u.syncKey IS UNIQUE",
+            "CREATE CONSTRAINT sync_attachment_link_key IF NOT EXISTS FOR (l:${AttachmentGraph.SYNC_LINK}) REQUIRE l.key IS UNIQUE",
+            "CREATE CONSTRAINT sync_attachment_link_attachment IF NOT EXISTS FOR (l:${AttachmentGraph.SYNC_LINK}) REQUIRE l.attachmentKey IS UNIQUE",
+            "CREATE INDEX sync_attachment_link_project IF NOT EXISTS FOR (l:${AttachmentGraph.SYNC_LINK}) ON (l.projectId)",
             "CREATE CONSTRAINT sync_action_id IF NOT EXISTS FOR (a:${SyncActionService.LABEL}) REQUIRE a.id IS UNIQUE",
             "CREATE INDEX sync_action_project_state IF NOT EXISTS FOR (a:${SyncActionService.LABEL}) ON (a.projectId, a.state)"
         )

@@ -79,7 +79,8 @@ class SyncFieldGuardService(
      *   echoMatching or resolveRaces true -> false; identityPreserving false -> true;
      * - cohort sync keys (appended in this order): mode DRY_RUN / PAUSED -> LIVE, higher maxWritesPerCycle,
      *   foreignCommentEdits IGNORE -> CORRECTION_NOTE; editForeignIssues is ordered false < true = "FIELDS" < "ALL"
-     *   (reported under its existing key).
+     *   (reported under its existing key);
+     * - files: importAttachments OFF -> IMAGES, exportAttachments LINK -> UPLOAD.
      *
      * The keys come in the order of gropius-sync `SyncPolicy.wideningKeys`; both are tested against the shared vectors
      * `cohort-sync/policy-widening-vectors.json`.
@@ -111,6 +112,8 @@ class SyncFieldGuardService(
             if (after.live && !before.live) add("mode")
             if (after.maxWritesPerCycle > before.maxWritesPerCycle) add("maxWritesPerCycle")
             if (after.correctionNotes && !before.correctionNotes) add("foreignCommentEdits")
+            if (after.importAttachments && !before.importAttachments) add("importAttachments")
+            if (after.uploadAttachments && !before.uploadAttachments) add("exportAttachments")
         }
     }
 
@@ -196,7 +199,9 @@ class SyncFieldGuardService(
         val identityPreserving: Boolean,
         val live: Boolean,
         val maxWritesPerCycle: Int,
-        val correctionNotes: Boolean
+        val correctionNotes: Boolean,
+        val importAttachments: Boolean,
+        val uploadAttachments: Boolean
     )
 
     /**
@@ -241,7 +246,9 @@ class SyncFieldGuardService(
             identityPreserving = bool("identityPreserving", true),
             live = live(node?.get("mode"), asNew),
             maxWritesPerCycle = int("maxWritesPerCycle", DEFAULT_MAX_WRITES_PER_CYCLE),
-            correctionNotes = text("foreignCommentEdits") == "CORRECTION_NOTE"
+            correctionNotes = text("foreignCommentEdits") == "CORRECTION_NOTE",
+            importAttachments = text("importAttachments") != "OFF",
+            uploadAttachments = text("exportAttachments") != "LINK"
         )
     }
 

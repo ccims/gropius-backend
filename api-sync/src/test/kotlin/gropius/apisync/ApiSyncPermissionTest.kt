@@ -370,7 +370,7 @@ class ApiSyncPermissionTest : ApiSyncTestBase() {
         val vectors = objectMapper.readTree(
             javaClass.getResourceAsStream("/cohort-sync/policy-widening-vectors.json")!!.readAllBytes()
         ).path("vectors")
-        assertTrue(vectors.size() >= 47)
+        assertTrue(vectors.size() >= 54)
         for (vector in vectors.items()) {
             val old = objectMapper.writeValueAsString(vector.path("old"))
             val new = objectMapper.writeValueAsString(vector.path("new"))

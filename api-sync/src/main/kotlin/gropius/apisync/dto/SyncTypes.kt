@@ -23,13 +23,12 @@ class SyncInstanceInfo(
     @GraphQLDescription("Stable UUID of this instance, created on first use")
     val instanceId: String,
     @GraphQLDescription("Configured name of this instance")
-    val name: String
-) {
+    val name: String,
     @GraphQLDescription(
         "Optional api-sync features, e.g. \"cohort-v1\" (cohort sync contract, see ApiSyncFeatures). Old clients do not ask."
     )
-    val features: List<String> get() = ApiSyncFeatures.features
-}
+    val features: List<String>
+)
 
 @GraphQLDescription("An IMSProject of a registered sync IMS type, with raw templated fields")
 class SyncRawImsProject(

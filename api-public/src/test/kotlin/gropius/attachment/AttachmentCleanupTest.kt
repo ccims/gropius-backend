@@ -120,15 +120,18 @@ class AttachmentCleanupTest : AttachmentTestBase() {
     fun `an issue that dropped an image gives no access to it later, although another one uses it`() {
         val user = createUser()
         val reader = createUser()
+        val otherReader = createUser()
         val image = upload(user)
         val issue = createIssue(user, image.markdown, createProject(user, reader))
-        createIssue(user, image.markdown, createProject(user))
+        createIssue(user, image.markdown, createProject(user, otherReader))
         editBody(user, issue, "without")
         cleanUpAfter(Duration.ZERO)
         assertEquals(200, status(reader, image))
         cleanUpAfter(month + minute)
+        cleanUpAfter(Duration.ofDays(1000))
         assertEquals(404, status(reader, image))
         assertKept(image)
+        assertContentEquals(image.bytes, download(otherReader, image.id).body())
     }
 
     @Test

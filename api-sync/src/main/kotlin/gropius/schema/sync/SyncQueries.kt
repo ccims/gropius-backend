@@ -2,6 +2,7 @@ package gropius.schema.sync
 
 import com.expediagroup.graphql.generator.annotations.GraphQLDescription
 import com.expediagroup.graphql.server.operations.Query
+import gropius.apisync.ApiSyncFeatures
 import gropius.apisync.GropiusSyncApiConfigurationProperties
 import gropius.apisync.dto.*
 import gropius.model.sync.*
@@ -10,6 +11,7 @@ import gropius.apisync.service.SyncIssueService
 import gropius.apisync.service.SyncSnapshotService
 import gropius.apisync.service.SyncUserService
 import gropius.apisync.store.SyncStore
+import gropius.service.attachment.AttachmentOperations
 import graphql.schema.DataFetchingEnvironment
 import org.springframework.stereotype.Component
 
@@ -24,12 +26,15 @@ class SyncQueries(
     private val access: SyncAccessService,
     private val issues: SyncIssueService,
     private val snapshots: SyncSnapshotService,
-    private val users: SyncUserService
+    private val users: SyncUserService,
+    private val attachments: AttachmentOperations
 ) : Query {
 
     @GraphQLDescription("Identity of this Gropius instance (the instance id is created on first use)")
     suspend fun syncInstance(dfe: DataFetchingEnvironment): SyncInstanceInfo = access.withPrincipal(dfe) {
-        SyncInstanceInfo(store.instanceId(), properties.instanceName)
+        SyncInstanceInfo(
+            store.instanceId(), properties.instanceName, ApiSyncFeatures.features(attachments = attachments.limits != null)
+        )
     }
 
     @GraphQLDescription("All IMSProjects whose IMS uses an IMSTemplate registered for the IMS type")

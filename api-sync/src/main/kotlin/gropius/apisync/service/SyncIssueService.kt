@@ -33,6 +33,8 @@ import gropius.repository.issue.timeline.IssueCommentRepository
 import gropius.repository.template.IssueTemplateRepository
 import gropius.repository.template.IssueTypeRepository
 import gropius.service.NodeBatchUpdateContext
+import gropius.service.attachment.AttachmentOperations
+import gropius.service.attachment.AttachmentWriter
 import gropius.service.issue.IssueAggregationUpdater
 import gropius.service.issue.IssueService
 import gropius.service.sync.SyncChangeService
@@ -71,6 +73,8 @@ private fun fieldNameOf(item: TimelineItem): String? = when (item) {
  * stored unchanged; a batch is applied in timestamp order (input order on ties, template changes first).
  * Template changes are never back-dated (see [changeTemplate]). Every item created is IMPORTED (assumption P).
  *
+ * Images in the written texts are bound to the issue in the same transaction, as far as the IMSProject may use them.
+ *
  * All writes allocate the change sequence first (see [SyncChangeService]), which serializes writing transactions.
  */
 @Service
@@ -89,7 +93,8 @@ class SyncIssueService(
     private val syncChangeService: SyncChangeService,
     private val snapshots: SyncSnapshotService,
     private val objectMapper: ObjectMapper,
-    private val authorizationChecker: AuthorizationChecker
+    private val authorizationChecker: AuthorizationChecker,
+    private val attachments: AttachmentOperations
 ) {
 
     /**
@@ -202,6 +207,7 @@ class SyncIssueService(
         } else {
             BatchResult()
         }
+        attachments.bind(saved, AttachmentWriter.Sync(projectId))
         return SyncImportIssueResult(
             issueId, link, created.comments, existed = false, created.assignments, created.relations
         )
@@ -275,6 +281,7 @@ class SyncIssueService(
             ?: throw IllegalArgumentException("Issue $issueId not found")
         access.checkIssueInScope(issue, ctx)
         val created = applyInternal(issue, ctx, changes)
+        attachments.bind(issue, AttachmentWriter.Sync(projectId))
         return SyncApplyChangesResult(
             created.comments, snapshots.issueSequence(issueId) ?: 0, created.assignments, created.relations
         )

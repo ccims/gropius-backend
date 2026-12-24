@@ -73,8 +73,14 @@ class SyncAccessService(
     suspend fun <T> withPrincipal(dfe: DataFetchingEnvironment, block: suspend () -> T): T {
         val principal = dfe.graphQlContext.get<SyncPrincipal>(SyncPrincipal::class)
             ?: throw IllegalStateException("Request is not authenticated")
-        return withContext(principal) { block() }
+        return withPrincipal(principal, block)
     }
+
+    /**
+     * Runs [block] with [principal] in the coroutine context, for requests other than GraphQL
+     */
+    suspend fun <T> withPrincipal(principal: SyncPrincipal, block: suspend () -> T): T =
+        withContext(principal) { block() }
 
     /**
      * The principal of the running operation

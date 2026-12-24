@@ -449,6 +449,76 @@
    "widened": [
     "mode"
    ]
+  },
+  {
+   "old": {
+    "importAttachments": "OFF"
+   },
+   "new": {},
+   "widened": [
+    "importAttachments"
+   ]
+  },
+  {
+   "old": {
+    "importAttachments": "OFF"
+   },
+   "new": {
+    "importAttachments": "IMAGES"
+   },
+   "widened": [
+    "importAttachments"
+   ]
+  },
+  {
+   "old": {},
+   "new": {
+    "importAttachments": "OFF"
+   },
+   "widened": []
+  },
+  {
+   "old": {
+    "exportAttachments": "LINK"
+   },
+   "new": {},
+   "widened": [
+    "exportAttachments"
+   ]
+  },
+  {
+   "old": {
+    "exportAttachments": "LINK"
+   },
+   "new": {
+    "exportAttachments": "UPLOAD"
+   },
+   "widened": [
+    "exportAttachments"
+   ]
+  },
+  {
+   "old": {},
+   "new": {
+    "exportAttachments": "LINK"
+   },
+   "widened": []
+  },
+  {
+   "old": {
+    "importAttachments": "OFF",
+    "exportAttachments": "LINK"
+   },
+   "new": {
+    "importAttachments": "IMAGES",
+    "exportAttachments": "UPLOAD",
+    "foreignCommentEdits": "CORRECTION_NOTE"
+   },
+   "widened": [
+    "foreignCommentEdits",
+    "importAttachments",
+    "exportAttachments"
+   ]
   }
  ]
 }
