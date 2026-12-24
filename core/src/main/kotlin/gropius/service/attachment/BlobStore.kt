@@ -19,7 +19,10 @@ interface BlobStore {
      */
     suspend fun put(key: String, contentType: String, size: Long, content: Flow<ByteBuffer>)
 
-    /** The content, or `null` if there is none. The flow can be collected once. */
+    /**
+     * The content, or `null` if there is none. It is only requested when the flow is collected, at most once: a [Blob] that
+     * nobody reads holds nothing.
+     */
     suspend fun get(key: String): Blob?
 
     /** Removes the content; no error if there is none. */

@@ -1,5 +1,6 @@
 package gropius.service.attachment
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
@@ -10,6 +11,9 @@ import kotlinx.coroutines.reactive.asFlow
 import kotlinx.coroutines.reactive.asPublisher
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.reactivestreams.Publisher
+import org.reactivestreams.Subscriber
+import org.reactivestreams.Subscription
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider
 import software.amazon.awssdk.core.async.AsyncRequestBody
@@ -24,14 +28,15 @@ import software.amazon.awssdk.services.s3.model.BucketAlreadyOwnedByYouException
 import software.amazon.awssdk.services.s3.model.GetObjectRequest
 import software.amazon.awssdk.services.s3.model.GetObjectResponse
 import software.amazon.awssdk.services.s3.model.S3Exception
+import java.io.IOException
 import java.net.URI
 import java.nio.ByteBuffer
 import java.time.Duration
 import java.util.concurrent.CompletionException
 
 /**
- * [BlobStore] in one private S3 bucket. Uses only `PutObject`, `GetObject`, `DeleteObject`, `ListObjectsV2` and
- * `CreateBucket`, and checksums only where S3 requires them, so that every S3 product can be used.
+ * [BlobStore] in one private S3 bucket. Uses only `PutObject`, `HeadObject`, `GetObject`, `DeleteObject`, `ListObjectsV2`
+ * and `CreateBucket`, and checksums only where S3 requires them, so that every S3 product can be used.
  *
  * @param properties the server, the bucket and the keys
  */
@@ -50,6 +55,9 @@ class S3BlobStore(private val properties: AttachmentStorageProperties.S3) : Blob
         .responseChecksumValidation(ResponseChecksumValidation.WHEN_REQUIRED)
         .httpClientBuilder(
             NettyNioAsyncHttpClient.builder()
+                // each transfer that is running holds one; whoever gets none within the timeout sees an error
+                .maxConcurrency(MAX_CONNECTIONS)
+                .connectionAcquisitionTimeout(Duration.ofSeconds(10))
                 .connectionTimeout(Duration.ofSeconds(5))
                 .readTimeout(Duration.ofSeconds(30))
                 .writeTimeout(Duration.ofSeconds(30))
@@ -80,16 +88,42 @@ class S3BlobStore(private val properties: AttachmentStorageProperties.S3) : Blob
 
     override suspend fun get(key: String): Blob? {
         requireBlobKey(key)
-        val request = GetObjectRequest.builder().bucket(bucket).key(key).build()
-        return storage {
+        val size = storage {
             try {
-                val response = client.getObject(request, AsyncResponseTransformer.toPublisher<GetObjectResponse>()).await()
-                Blob(response.response().contentLength(), response.asFlow().catch { throw storageUnavailable(it) })
+                client.headObject { it.bucket(bucket).key(key) }.await().contentLength()
             } catch (e: S3Exception) {
-                if (e.isMissing("NoSuchKey", "NoSuchBucket")) null else throw e
+                // without a body there is no error code
+                if (e.statusCode() == 404) return null
+                throw e
             }
         }
+        return Blob(size, content(key, size).catch { throw if (it is AttachmentException) it else storageUnavailable(it) })
     }
+
+    /** Requested when it is collected: content that nobody reads must not hold a connection */
+    private fun content(key: String, size: Long): Flow<ByteBuffer> = flow {
+        val request = GetObjectRequest.builder().bucket(bucket).key(key).build()
+        val future = client.getObject(request, AsyncResponseTransformer.toPublisher<GetObjectResponse>())
+        val response = try {
+            future.await()
+        } catch (e: CancellationException) {
+            future.whenComplete { late, _ -> late?.let(::discard) }
+            throw e
+        }
+        if (response.response().contentLength() != size) {
+            discard(response)
+            throw IOException("The size of the object has changed")
+        }
+        emitAll(response.asFlow())
+    }
+
+    /** A body that is not read has to be cancelled, or its connection stays in use */
+    private fun discard(body: Publisher<ByteBuffer>) = body.subscribe(object : Subscriber<ByteBuffer> {
+        override fun onSubscribe(subscription: Subscription) = subscription.cancel()
+        override fun onNext(part: ByteBuffer) = Unit
+        override fun onError(e: Throwable) = Unit
+        override fun onComplete() = Unit
+    })
 
     override suspend fun delete(key: String) {
         requireBlobKey(key)
@@ -136,4 +170,8 @@ class S3BlobStore(private val properties: AttachmentStorageProperties.S3) : Blob
         statusCode() == 404 && awsErrorDetails()?.errorCode() in codes
 
     override fun close() = client.close()
+
+    private companion object {
+        const val MAX_CONNECTIONS = 128
+    }
 }
