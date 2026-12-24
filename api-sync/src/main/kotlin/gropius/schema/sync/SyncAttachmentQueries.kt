@@ -21,10 +21,14 @@ class SyncAttachmentQueries(
     suspend fun syncAttachmentSettings(dfe: DataFetchingEnvironment): SyncAttachmentSettings =
         access.withPrincipal(dfe) { attachments.settings() }
 
-    @GraphQLDescription("Links of the IMSProject by native key or attachment, only the ones that exist")
+    @GraphQLDescription(
+        """Links of the IMSProject, only the ones that exist. keys: to read a text of the tracker. attachmentIds: to write a
+        text of the Gropius issue issueId, which is then required; attachments that do not belong to it, and issues outside
+        the scope of the IMSProject, are treated as if they did not exist."""
+    )
     suspend fun syncAttachmentLinks(
-        projectId: String, keys: List<String>, attachmentIds: List<String>, dfe: DataFetchingEnvironment
-    ): List<SyncAttachmentLink> = access.withPrincipal(dfe) { attachments.links(projectId, keys, attachmentIds) }
+        projectId: String, keys: List<String>, attachmentIds: List<String>, issueId: String?, dfe: DataFetchingEnvironment
+    ): List<SyncAttachmentLink> = access.withPrincipal(dfe) { attachments.links(projectId, keys, attachmentIds, issueId) }
 
     @GraphQLDescription(
         """Files found on the tracker whose content is wanted: never stored, wanted again after it was removed, or due for

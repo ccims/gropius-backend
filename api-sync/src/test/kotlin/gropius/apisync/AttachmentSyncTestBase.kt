@@ -11,6 +11,7 @@ import gropius.service.issue.IssueService
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.reactor.awaitSingle
 import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.BeforeEach
 import org.springframework.beans.factory.annotation.Autowired
 import tools.jackson.databind.JsonNode
 import java.awt.image.BufferedImage
@@ -22,6 +23,7 @@ import java.net.http.HttpResponse
 import java.nio.ByteBuffer
 import java.time.OffsetDateTime
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.imageio.ImageIO
 import kotlin.random.Random
 import kotlin.test.assertEquals
@@ -42,6 +44,12 @@ abstract class AttachmentSyncTestBase : ApiSyncTestBase() {
     lateinit var cleanup: AttachmentCleanup
 
     private val http = HttpClient.newHttpClient()
+
+    /** The database may be the one of an earlier run, whose storage was another directory */
+    @BeforeEach
+    fun newStorage() {
+        if (isNew.getAndSet(false)) cypher("MATCH (n:AttachmentCleanup|AttachmentUnknownObject) DELETE n")
+    }
 
     val port: Int get() = environment.getProperty("local.server.port")!!.toInt()
 
@@ -67,10 +75,21 @@ abstract class AttachmentSyncTestBase : ApiSyncTestBase() {
         /** Registers one new file, returns the id of its attachment */
         fun registerNew(): String = register(file(UUID.randomUUID().toString())).single().path("attachment").path("id").asString()
 
-        fun links(keys: List<String> = emptyList(), ids: List<String> = emptyList()): List<JsonNode> = links(
-            "query(\$projectId: String!, \$keys: [String!]!, \$attachmentIds: [String!]!) { syncAttachmentLinks(projectId: \$projectId, keys: \$keys, attachmentIds: \$attachmentIds) { $LINK } }",
-            "syncAttachmentLinks", "projectId" to project, "keys" to keys, "attachmentIds" to ids
+        /** @param issue the issue whose text is written, required with [ids] */
+        fun linksRaw(keys: List<String> = emptyList(), ids: List<String> = emptyList(), issue: String? = null): JsonNode = graphqlRaw(
+            """query(${'$'}projectId: String!, ${'$'}keys: [String!]!, ${'$'}attachmentIds: [String!]!, ${'$'}issueId: String) {
+                syncAttachmentLinks(projectId: ${'$'}projectId, keys: ${'$'}keys, attachmentIds: ${'$'}attachmentIds, issueId: ${'$'}issueId) { $LINK } }""",
+            mapOf("projectId" to project, "keys" to keys, "attachmentIds" to ids, "issueId" to issue)
         )
+
+        fun links(keys: List<String> = emptyList(), ids: List<String> = emptyList(), issue: String? = null): List<JsonNode> =
+            linksRaw(keys, ids, issue).also { assertEquals(0, it.path("errors").size(), "$it") }
+                .path("data").path("syncAttachmentLinks").items()
+
+        /** What the server knows about a file, whatever text refers to it */
+        fun attachment(id: String): JsonNode = cypher(
+            "MATCH (l:SyncAttachmentLink {projectId: \$p})-[:SYNC_ATTACHMENT]->(:Attachment {id: \$id}) RETURN l.refKey AS key", "p" to project, "id" to id
+        ).single().let { links(keys = listOf(it["key"] as String)).single().path("attachment") }
 
         fun wanted(limit: Int = 100): List<String> = links(
             "query(\$projectId: String!, \$limit: Int!) { syncWantedAttachments(projectId: \$projectId, limit: \$limit) { $LINK } }",
@@ -213,6 +232,7 @@ abstract class AttachmentSyncTestBase : ApiSyncTestBase() {
     }
 
     companion object {
+        private val isNew = AtomicBoolean(true)
         const val INFO = "id name state reason contentType size sha256 sourceUrl"
         const val LINK = "projectId attachment { $INFO } ref { key address } state owned reason retryAt issue { id number }"
 

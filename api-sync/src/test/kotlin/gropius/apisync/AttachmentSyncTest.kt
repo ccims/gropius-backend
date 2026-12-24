@@ -89,7 +89,8 @@ class AttachmentSyncTest : AttachmentSyncTestBase() {
         assertEquals(emptyList<Any>(), tracker.register(*emptyArray()))
         // the same file in another project is another attachment
         assertNotEquals(a.id, tracker().register(file("b")).single().id)
-        assertEquals(setOf(a.id, c.id), tracker.links(listOf("a", "unknown"), listOf(a.id, UUID.randomUUID().toString(), "x")).map { it.id }.toSet())
+        val issue = tracker.import(image(a.id) + image(c.id))
+        assertEquals(setOf(a.id, c.id), tracker.links(listOf("a", "unknown"), listOf(a.id, UUID.randomUUID().toString(), "x"), issue).map { it.id }.toSet())
 
         val ids = runBlocking(Dispatchers.IO) {
             List(8) { n -> async { tracker.register(*(1..10).map { file("same$it") }.let { if (n % 2 == 0) it else it.reversed() }.toTypedArray()) } }.awaitAll()
@@ -118,7 +119,7 @@ class AttachmentSyncTest : AttachmentSyncTestBase() {
         val active = tracker.upsert(id, issue, "ACTIVE", ref("up"))
         assertEquals(listOf("ACTIVE", null, null), listOf("state", "reason", "retryAt").map { active.text(it) })
         assertEquals(active, tracker.links(keys = listOf("up")).single())
-        assertEquals(active, tracker.links(ids = listOf(id)).single())
+        assertEquals(active, tracker.links(ids = listOf(id), issue = issue).single())
         // its address in another text is this attachment, not a new one
         assertEquals(id, tracker.register(file("up")).single().id)
 
@@ -134,7 +135,7 @@ class AttachmentSyncTest : AttachmentSyncTestBase() {
         assertEquals("NOT_FOUND", code(tracker.upsertRaw(second, issue, "ACTIVE", ref("up"))))
         val found = tracker.registerNew().also { tracker.apply(issue, tracker.comment(image(it))) }
         assertEquals("NOT_FOUND", code(tracker.upsertRaw(found, issue, "UPLOADING")))
-        assertEquals("false", tracker.links(ids = listOf(found)).single().text("owned"))
+        assertEquals("false", tracker.links(ids = listOf(found), issue = issue).single().text("owned"))
         // uploads are never fetched, and nobody can replace what they show
         assertFalse(id in tracker.wanted())
         assertEquals(404, tracker.put(id, png()).statusCode())
@@ -153,7 +154,7 @@ class AttachmentSyncTest : AttachmentSyncTestBase() {
         assertEquals("TOO_LARGE", tracker.missing(c, "TOO_LARGE").text("reason"))
         assertEquals(listOf(a), tracker.wanted())
         assertEquals(200, tracker.put(c, png()).statusCode())
-        assertNull(tracker.links(ids = listOf(c)).single().path("attachment").text("reason"))
+        assertNull(tracker.attachment(c).text("reason"))
     }
 
     /**
@@ -193,7 +194,7 @@ class AttachmentSyncTest : AttachmentSyncTestBase() {
                     assertEquals("NOT_FOUND", code(tracker.upsertRaw(id, issue, "ACTIVE", ref("stolen"))))
                 }
                 assertEquals(404, tracker.get(id).statusCode())
-                assertEquals(emptyList<Any>(), tracker.links(listOf("stolen"), if (id == onlyB) emptyList() else listOf(id)))
+                for (issue in issues) assertEquals(emptyList<Any>(), tracker.links(listOf("stolen"), listOf(id), issue))
             }
             assertEquals(404, a.put(id, png()).statusCode())
             assertEquals("NOT_FOUND", code(a.missingRaw(id, "NOT_FOUND")))
@@ -239,6 +240,71 @@ class AttachmentSyncTest : AttachmentSyncTestBase() {
         val other = other(image(id))
         assertEquals(setOf<Any?>(issue, other), issuesOf(id))
         assertEquals(200, status(reader, id))
+    }
+
+    /**
+     * The address of the file on the tracker is only for texts of issues the image belongs to. A refused reference that was
+     * exported with it would be read back as the tracker's own image, which everybody there may use.
+     */
+    @Test
+    fun `a refused reference never gets the address on the tracker`() {
+        val a = tracker("scopedims", SCOPED_TOKEN)
+        val b = trackerFor(a, "otherims", OTHER_TOKEN)
+        val key = UUID.randomUUID().toString()
+        val id = b.register(file(key)).single().id
+        val home = b.import(image(id))
+        // somebody on tracker A, which does not have the image, types its id; tracker B gets a copy of the issue
+        val typed = a.import(image(id))
+        assertEquals(setOf<Any?>(home), issuesOf(id))
+        b.export(typed)
+        assertEquals(listOf(id), b.links(ids = listOf(id), issue = home).map { it.id })
+        assertEquals(emptyList<Any>(), b.links(ids = listOf(id), issue = typed))
+        assertEquals(emptyList<Any>(), b.links(ids = listOf(id), issue = UUID.randomUUID().toString()))
+        val withoutIssue = b.linksRaw(ids = listOf(id))
+        assertEquals(1, withoutIssue.path("errors").size(), "$withoutIssue")
+        assertNull(code(withoutIssue))
+        // reading a text of the tracker needs no issue
+        assertEquals(id, b.links(keys = listOf(key)).single().id)
+        // still bound, but the issue has left the project
+        moveIssue(home, createFixture().projectId)
+        unlinkIssue(home)
+        assertEquals(setOf<Any?>(home), issuesOf(id))
+        assertEquals(emptyList<Any>(), b.links(ids = listOf(id), issue = home))
+    }
+
+    @Test
+    fun `a project over its limit for a day gets the rest later`() {
+        val tracker = tracker()
+        val (first, second) = List(2) { tracker.registerNew() }
+        tracker.import(image(first) + image(second))
+        assertEquals(200, tracker.put(first, png()).statusCode())
+        cypher("MATCH (a:Attachment {id: \$id}) SET a.size = \$size", "id" to first, "size" to MAX_IMPORT)
+        val refused = tracker.put(second, png())
+        assertEquals(507 to "QUOTA", refused.statusCode() to json(refused).text("code"))
+        assertTrue(refused.headers().firstValue("Retry-After").get().toInt() in 86_000..86_400)
+        assertEquals("QUOTA", tracker.missing(second, "UNAVAILABLE", OffsetDateTime.now()).text("reason"))
+        assertEquals(emptyList<Any>(), tracker.wanted())
+        cypher("MATCH (a:Attachment {id: \$id}) SET a.retryAt = datetime(), a.storedAt = null", "id" to second)
+        cypher("MATCH (a:Attachment {id: \$id}) SET a.storedAt = datetime() - duration('P1DT1M')", "id" to first)
+        assertEquals(listOf(second), tracker.wanted())
+        assertEquals(200, tracker.put(second, png()).statusCode())
+    }
+
+    @Test
+    fun `content the storage lost is wanted again`() {
+        val tracker = tracker()
+        val id = tracker.registerNew()
+        val issue = tracker.import(image(id))
+        val bytes = png()
+        assertEquals(200, tracker.put(id, bytes).statusCode())
+        runBlocking { blobStore.delete(AttachmentService.key(id)) }
+        assertEquals(emptyList<Any>(), tracker.wanted())
+        assertEquals(409, tracker.get(id).statusCode())
+        assertEquals(listOf(id), tracker.wanted())
+        assertEquals(404, tracker.put(id, png()).statusCode())
+        assertEquals(200, tracker.put(id, bytes).statusCode())
+        assertContentEquals(bytes, tracker.get(id).body())
+        assertEquals(setOf<Any?>(issue), issuesOf(id))
     }
 
     @Test
@@ -313,7 +379,7 @@ class AttachmentSyncTest : AttachmentSyncTestBase() {
         val bytes = png().also { a.put(id, it) }
         // B gets it with the issue, and has no right to the record of A
         assertContentEquals(bytes, b.get(id).body())
-        assertEquals(emptyList<Any>(), b.links(ids = listOf(id)))
+        assertEquals(emptyList<Any>(), b.links(ids = listOf(id), issue = issue))
         assertEquals(404, b.put(id, png()).statusCode())
         b.upsert(id, issue, "ACTIVE", ref("copy"))
         // used in another issue by somebody on B
@@ -347,7 +413,7 @@ class AttachmentSyncTest : AttachmentSyncTestBase() {
         assertNull(code(thief.registerRaw(listOf(file("x")))))
         assertNull(code(thief.missingRaw(id, "NOT_FOUND")))
         assertNull(code(thief.upsertRaw(id, "x", "UPLOADING")))
-        for (query in listOf("syncWantedAttachments(projectId: \"${own.project}\", limit: 1)", "syncAttachmentLinks(projectId: \"${own.project}\", keys: [], attachmentIds: [\"$id\"])")) {
+        for (query in listOf("syncWantedAttachments(projectId: \"${own.project}\", limit: 1)", "syncAttachmentLinks(projectId: \"${own.project}\", keys: [], attachmentIds: [\"$id\"], issueId: \"x\")")) {
             assertNull(code(graphqlRaw("{ $query { state } }", token = OTHER_TOKEN)))
         }
     }
@@ -366,7 +432,7 @@ class AttachmentSyncTest : AttachmentSyncTestBase() {
             PUT(java.net.http.HttpRequest.BodyPublishers.ofInputStream { bytes.inputStream() })
         }
         assertEquals(413, chunked.statusCode())
-        assertEquals("PENDING", tracker.links(ids = listOf(id)).single().path("attachment").text("state"))
+        assertEquals("PENDING", tracker.attachment(id).text("state"))
         assertEquals(200, tracker.put(id, png()).statusCode())
     }
 
@@ -390,7 +456,7 @@ class AttachmentSyncTest : AttachmentSyncTestBase() {
                 }
             }
             Thread.sleep(500)
-            assertEquals("PENDING", tracker.links(ids = listOf(id)).single().path("attachment").text("state"))
+            assertEquals("PENDING", tracker.attachment(id).text("state"))
             assertNull(runBlocking { attachmentService.repository.findById(id).block()!!.sha256 })
             val whole = png()
             assertEquals(200, tracker.put(id, whole).statusCode())
@@ -443,7 +509,7 @@ class AttachmentSyncTest : AttachmentSyncTestBase() {
         val unused = a.registerNew()
         cleanUpAfter(Duration.ofHours(2))
         assertEquals("PENDING", state(unused))
-        cleanUpAfter(Duration.ofHours(25))
+        cleanUpAfter(Duration.ofDays(7) + minute)
         assertEquals("REMOVED", state(unused))
         cleanUpAfter(Duration.ofDays(400))
         assertEquals(listOf("STORED", "REMOVED"), listOf(state(id), state(unused)))
@@ -520,6 +586,7 @@ class AttachmentSyncTest : AttachmentSyncTestBase() {
 
     companion object {
         private const val MAX_BYTES = 200_000
+        private const val MAX_IMPORT = 2_000_000L
 
         private val directory by lazy { Files.createTempDirectory("gropius-attachments") }
 
@@ -529,6 +596,7 @@ class AttachmentSyncTest : AttachmentSyncTestBase() {
             registry.add("gropius.storage.type") { "directory" }
             registry.add("gropius.storage.directory") { directory.resolve("blobs").toString() }
             registry.add("gropius.storage.max-image-bytes") { MAX_BYTES }
+            registry.add("gropius.storage.max-import-bytes-per-day") { MAX_IMPORT }
             registry.add("gropius.public-url") { "https://gropius.example.org/" }
         }
     }

@@ -63,10 +63,20 @@ class SyncAttachmentService(
         }
     }
 
-    /** The links of the project that exist for native keys or attachments */
-    suspend fun links(projectId: String, keys: List<String>, attachmentIds: List<String>): List<SyncAttachmentLink> {
+    /**
+     * The links of the project that exist for native keys, or for attachments in a text of the issue [issueId].
+     *
+     * A text can refer to an attachment its writer may not use. If such a reference got the address of the file on the
+     * tracker, it would come back as an image of the tracker, which everybody there may use. So a link is only given for
+     * attachments that belong to the issue.
+     */
+    suspend fun links(
+        projectId: String, keys: List<String>, attachmentIds: List<String>, issueId: String?
+    ): List<SyncAttachmentLink> {
         access.project(projectId)
-        return store.find(projectId, keys, attachmentIds)
+        if (attachmentIds.isEmpty()) return store.find(projectId, keys, emptyList())
+        requireNotNull(issueId) { "issueId is required with attachmentIds" }
+        return store.find(projectId, keys, store.inIssue(projectId, attachmentIds, issueId))
     }
 
     /** Files of the tracker whose content should be fetched, oldest first */

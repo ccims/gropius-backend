@@ -101,19 +101,23 @@ class SyncAttachmentStore(private val database: AttachmentDatabase) {
      *
      * @param issueId only this issue counts, null = any
      */
-    suspend fun isInScope(projectId: String, attachmentId: String, issueId: String?): Boolean = database.query(
+    suspend fun isInScope(projectId: String, attachmentId: String, issueId: String?): Boolean =
+        inIssue(projectId, listOf(attachmentId), issueId).isNotEmpty()
+
+    /** Those of [attachmentIds] for which [isInScope] is true */
+    suspend fun inIssue(projectId: String, attachmentIds: List<String>, issueId: String?): List<String> = database.query(
         """
-        MATCH (a:Attachment {id: ${'$'}id})<-[:${Issue.ATTACHMENT}]-(i:Issue)
-        WHERE (${'$'}issue IS NULL OR i.id = ${'$'}issue) AND (
+        MATCH (a:Attachment)<-[:${Issue.ATTACHMENT}]-(i:Issue)
+        WHERE a.id IN ${'$'}ids AND (${'$'}issue IS NULL OR i.id = ${'$'}issue) AND (
             EXISTS {
                 MATCH (:IMSProject {id: ${'$'}project})-[:SYNCS_TO|${IMSProject.SYNC_SCOPE}]-(:Trackable)-[:ISSUE]->(i)
             } OR EXISTS {
                 MATCH (l:${SyncGraph.LINK} {nodeId: i.id})
                 WHERE l.projectId = ${'$'}project AND l.kind = 'ISSUE' AND l.state <> 'TOMBSTONE'
             }
-        ) RETURN i.id LIMIT 1
-        """, "id" to attachmentId, "project" to projectId, "issue" to issueId
-    ).isNotEmpty()
+        ) RETURN DISTINCT a.id AS id
+        """, "ids" to attachmentIds, "project" to projectId, "issue" to issueId
+    ).map { it["id"] as String }
 
     /**
      * True if the project knows the attachment as a file of the tracker, or [refKey] as another attachment: then it
