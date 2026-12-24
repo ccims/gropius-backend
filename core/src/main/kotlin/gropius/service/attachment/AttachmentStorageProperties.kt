@@ -9,7 +9,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties
  * @param type the kind of storage, [StorageType.NONE] switches uploads off
  * @param s3 used for [StorageType.S3]
  * @param directory used for [StorageType.DIRECTORY]; several backend instances have to share it
- * @param maxImageBytes largest image in bytes
+ * @param maxImageBytes largest image in bytes. The nginx of the frontend allows 12 MB per upload: whoever raises this limit has
+ *   to raise `client_max_body_size` there, too
  */
 @ConfigurationProperties("gropius.storage")
 class AttachmentStorageProperties(

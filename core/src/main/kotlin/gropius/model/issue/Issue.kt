@@ -6,6 +6,7 @@ import gropius.model.architecture.AffectedByIssue
 import gropius.model.architecture.IMSIssue
 import gropius.model.architecture.IMSProject
 import gropius.model.architecture.Trackable
+import gropius.model.attachment.Attachment
 import gropius.model.common.AuditedNode
 import gropius.authorization.checkPermission
 import gropius.authorization.gropiusAuthorizationContext
@@ -80,6 +81,7 @@ class Issue(
         const val ISSUE_BOARD_ITEM = "ISSUE_BOARD_ITEM"
         const val IMPORTED_FROM = "IMPORTED_FROM"
         const val PUBLISHED_TO = "PUBLISHED_TO"
+        const val ATTACHMENT = "ATTACHMENT"
     }
 
     @property:GraphQLDescription(
@@ -283,4 +285,13 @@ class Issue(
     @GraphQLDescription("AggregatedIssues which aggregate this Issue.")
     @FilterProperty
     val aggregatedBy by NodeSetProperty<AggregatedIssue>()
+
+    @NodeRelationship(ATTACHMENT, Direction.OUTGOING)
+    @GraphQLDescription(
+        """Images in the body and the comments of this Issue.
+        An image which is not used any more is only removed after some time.
+        """
+    )
+    @FilterProperty
+    val attachments by NodeSetProperty<Attachment>()
 }

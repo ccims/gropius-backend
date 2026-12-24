@@ -32,6 +32,8 @@ import gropius.repository.issue.timeline.*
 import gropius.repository.template.*
 import gropius.repository.user.UserRepository
 import gropius.service.NodeBatchUpdateContext
+import gropius.service.attachment.AttachmentOperations
+import gropius.service.attachment.AttachmentWriter
 import gropius.service.common.AuditedNodeService
 import gropius.service.sync.SyncChangeService
 import gropius.service.template.TemplateService
@@ -72,6 +74,7 @@ import kotlin.reflect.KMutableProperty0
  * @param templateService used to validate template usage
  * @param syncChangeService used to record tombstones of deleted [Issue]s for the sync change feed
  * @param imsProjectRepository used to find IMSProjects by id
+ * @param attachmentOperations used to bind the attachments in new texts to the [Issue]
  */
 @Service
 class IssueService(
@@ -98,7 +101,8 @@ class IssueService(
     private val nodeRepository: NodeRepository,
     private val templateService: TemplateService,
     private val syncChangeService: SyncChangeService,
-    private val imsProjectRepository: IMSProjectRepository
+    private val imsProjectRepository: IMSProjectRepository,
+    private val attachmentOperations: AttachmentOperations
 ) : AuditedNodeService<Issue, IssueRepository>(repository) {
 
     /**
@@ -133,7 +137,17 @@ class IssueService(
             updateContext
         )
         createdAuditedNode(issue, byUser)
-        return updateContext.save(issue, nodeRepository)
+        return updateContext.save(issue, nodeRepository).also { bindAttachments(it, authorizationContext) }
+    }
+
+    /**
+     * Must be called after a text of [issue] was saved, in the same transaction
+     *
+     * @param issue the [Issue] with the text
+     * @param authorizationContext the user who wrote the text
+     */
+    private suspend fun bindAttachments(issue: Issue, authorizationContext: GropiusAuthorizationContext) {
+        attachmentOperations.bind(issue, AttachmentWriter.User(authorizationContext))
     }
 
     /**
@@ -1862,6 +1876,7 @@ class IssueService(
         val issueComment = createIssueComment(issue, answers, input.body, artefacts, OffsetDateTime.now(), byUser)
         createdAuditedNode(issueComment, byUser)
         return timelineItemRepository.save(issueComment).awaitSingle()
+            .also { bindAttachments(issue, authorizationContext) }
     }
 
     /**
@@ -1942,6 +1957,7 @@ class IssueService(
         updateIssueComment(issueComment, input.body.orElse(null), addedArtefacts, removedArtefacts, atTime, byUser)
         updateAuditedNode(issueComment, byUser, atTime)
         return timelineItemRepository.save(issueComment).awaitSingle()
+            .also { bindAttachments(issueComment.issue().value, authorizationContext) }
     }
 
     /**
@@ -2022,6 +2038,7 @@ class IssueService(
         updateAuditedNode(body, byUser, atTime)
         repository.save(body.issue().value).awaitSingle()
         return timelineItemRepository.save(body).awaitSingle()
+            .also { bindAttachments(body.issue().value, authorizationContext) }
     }
 
     /**
@@ -2065,6 +2082,7 @@ class IssueService(
         checkCommentEditPermission(issueComment, user, authorizationContext)
         deleteIssueComment(issueComment, OffsetDateTime.now(), getUser(authorizationContext))
         return timelineItemRepository.save(issueComment).awaitSingle()
+            .also { bindAttachments(issueComment.issue().value, authorizationContext) }
     }
 
     /**
