@@ -20,7 +20,9 @@ dependencies {
 
 tasks.withType<Test> {
     useJUnitPlatform()
-    // S3BlobStoreTest starts a RustFS container via Testcontainers. Set -Dgropius.test.s3Endpoint=http://host:port to use a
-    // running server instead (keys: gropius-test-access / gropius-test-secret).
-    System.getProperty("gropius.test.s3Endpoint")?.let { systemProperty("gropius.test.s3Endpoint", it) }
+    // S3BlobStoreTest needs an S3 server: -Dgropius.test.s3Endpoint=http://host:port (keys: gropius-test-access /
+    // gropius-test-secret, or s3AccessKey and s3SecretKey), or =docker to start RustFS (an image of 1.1 GB).
+    for (name in listOf("gropius.test.s3Endpoint", "gropius.test.s3AccessKey", "gropius.test.s3SecretKey")) {
+        System.getProperty(name)?.let { systemProperty(name, it) }
+    }
 }

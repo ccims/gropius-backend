@@ -129,7 +129,7 @@ class DirectoryBlobStoreTest : BlobStoreTest() {
 }
 
 /** [S3BlobStore] against a real RustFS */
-@EnabledIf(value = "available", disabledReason = "needs Docker (Testcontainers) or -Dgropius.test.s3Endpoint")
+@EnabledIf(value = "available", disabledReason = "needs -Dgropius.test.s3Endpoint")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class S3BlobStoreTest : BlobStoreTest() {
 
@@ -202,11 +202,11 @@ class S3BlobStoreTest : BlobStoreTest() {
     companion object {
         /** The version of `docker-compose.yaml` */
         private const val IMAGE = "rustfs/rustfs:1.1.0"
-        const val ACCESS_KEY = "gropius-test-access"
-        const val SECRET_KEY = "gropius-test-secret"
+        val ACCESS_KEY: String = System.getProperty("gropius.test.s3AccessKey") ?: "gropius-test-access"
+        val SECRET_KEY: String = System.getProperty("gropius.test.s3SecretKey") ?: "gropius-test-secret"
 
         val endpoint: String by lazy {
-            System.getProperty("gropius.test.s3Endpoint") ?: run {
+            System.getProperty("gropius.test.s3Endpoint").takeUnless { it == "docker" } ?: run {
                 val container = GenericContainer(DockerImageName.parse(IMAGE))
                     .withEnv(mapOf("RUSTFS_ACCESS_KEY" to ACCESS_KEY, "RUSTFS_SECRET_KEY" to SECRET_KEY, "RUSTFS_CONSOLE_ENABLE" to "false"))
                     .withExposedPorts(9000)
@@ -218,7 +218,6 @@ class S3BlobStoreTest : BlobStoreTest() {
         }
 
         @JvmStatic
-        fun available(): Boolean = System.getProperty("gropius.test.s3Endpoint") != null ||
-                runCatching { org.testcontainers.DockerClientFactory.instance().isDockerAvailable }.getOrDefault(false)
+        fun available(): Boolean = System.getProperty("gropius.test.s3Endpoint") != null
     }
 }
