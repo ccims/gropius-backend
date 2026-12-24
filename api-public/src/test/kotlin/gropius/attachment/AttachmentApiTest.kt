@@ -152,7 +152,7 @@ class AttachmentApiTest : AttachmentTestBase() {
     }
 
     @Test
-    fun `exactly one file is accepted`() {
+    fun `exactly one file is accepted`(output: CapturedOutput) {
         val user = createUser()
         val file = part("file", "a.png", "image/png", png())
         leavesNothing(user) {
@@ -171,7 +171,13 @@ class AttachmentApiTest : AttachmentTestBase() {
                 assertRefused(400, "INVALID_UPLOAD", send("POST", "/attachments", user.token, png(), "Content-Type" to type))
             }
             assertRefused(400, "INVALID_UPLOAD", send("POST", "/attachments", user.token, png()))
+            // refused while the rest is still being received
+            val large = part("other", "a.png", "image/png", ByteArray(900_000)) + file + end
+            Executors.newFixedThreadPool(8).use { pool ->
+                pool.invokeAll(List(200) { Callable { sendMultipart(user.token, large).statusCode() } }).forEach { assertEquals(400, it.get()) }
+            }
         }
+        assertFalse("IllegalReferenceCount" in output.all, "a buffer was released twice")
     }
 
     @Test

@@ -12,12 +12,16 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.reactor.awaitSingleOrNull
 import kotlinx.coroutines.runBlocking
 import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.net.http.HttpResponse
 import java.nio.ByteBuffer
+import java.nio.file.Files
 import java.time.Duration
 import java.time.OffsetDateTime
+import java.util.UUID
 import javax.imageio.ImageIO
 import kotlin.random.Random
 import kotlin.test.AfterTest
@@ -104,5 +108,28 @@ abstract class AttachmentTestBase : ApiPublicTestBase() {
         }
 
         fun png() = picture("png")
+
+        private val directory by lazy {
+            Files.createTempDirectory("gropius-attachments").also { it.toFile().deleteOnExit() }.resolve("blobs")
+        }
+
+        private val bucket = "public-${UUID.randomUUID()}"
+
+        /** A directory, or a real S3 server */
+        @JvmStatic
+        @DynamicPropertySource
+        fun storage(registry: DynamicPropertyRegistry) {
+            val s3 = System.getProperty("gropius.test.s3Endpoint")
+            if (s3 == null) {
+                registry.add("gropius.storage.type") { "directory" }
+                registry.add("gropius.storage.directory") { directory.toString() }
+            } else {
+                registry.add("gropius.storage.type") { "s3" }
+                registry.add("gropius.storage.s3.endpoint") { s3 }
+                registry.add("gropius.storage.s3.bucket") { bucket }
+                registry.add("gropius.storage.s3.access-key") { "gropius-test-access" }
+                registry.add("gropius.storage.s3.secret-key") { "gropius-test-secret" }
+            }
+        }
     }
 }

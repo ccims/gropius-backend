@@ -221,7 +221,9 @@ class AttachmentCleanupTest : AttachmentTestBase() {
     }
 
     @Test
-    fun `storing is idempotent, and content and metadata belong together`() = runBlocking {
+    fun `storing is idempotent, and content and metadata belong together`() = repeat(10) { storeConcurrently() }
+
+    private fun storeConcurrently() = runBlocking {
         val id = attachmentService.createPending("a.png", null).id
         val pictures = List(6) { png() }
         val results = withContext(Dispatchers.IO) {
@@ -231,8 +233,8 @@ class AttachmentCleanupTest : AttachmentTestBase() {
             assertEquals(AttachmentError.STORAGE_UNAVAILABLE, (failure as AttachmentException).error)
         }
         val stored = results.mapNotNull { it.getOrNull() }.toSet().single()
-        val bytes = attachmentService.open(id).content.toList().single().let { buffer -> ByteArray(buffer.remaining()).also { buffer.get(it) } }
-        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
+        val bytes = attachmentService.open(id).content.toList()
+        val hash = java.security.MessageDigest.getInstance("SHA-256").also { bytes.forEach(it::update) }.digest().toHexString()
         assertEquals(hash, stored.sha256)
         assertEquals(stored, attachmentService.store(id, png().asFlow()))
         assertEquals(stored, attachmentService.markMissing(id, AttachmentReason.NOT_FOUND, null))

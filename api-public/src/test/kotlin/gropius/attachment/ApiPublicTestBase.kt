@@ -38,7 +38,6 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.ByteBuffer
-import java.nio.file.Files
 import java.security.KeyPairGenerator
 import java.time.Duration
 import java.time.Instant
@@ -48,7 +47,7 @@ import java.util.UUID
 import kotlin.test.fail
 
 /**
- * Starts the app on a random port with a real Neo4j, and with a directory or a real S3 server for the images
+ * Starts the app on a random port with a real Neo4j
  */
 @EnabledIf(
     value = "gropius.attachment.ApiPublicTestBase#neo4jAvailable",
@@ -211,10 +210,6 @@ abstract class ApiPublicTestBase {
             }
         }
 
-        private val directory by lazy {
-            Files.createTempDirectory("gropius-attachments").also { it.toFile().deleteOnExit() }.resolve("blobs")
-        }
-
         /** True if a Neo4j is configured or Docker is available for Testcontainers */
         @JvmStatic
         fun neo4jAvailable(): Boolean = System.getProperty("gropius.apipublic.test.neo4jUri") != null ||
@@ -229,19 +224,6 @@ abstract class ApiPublicTestBase {
                 val key = encoder.encodeToString(keys.public.encoded)
                 encoder.encodeToString("-----BEGIN PUBLIC KEY-----\n$key\n-----END PUBLIC KEY-----\n".toByteArray())
             }
-            val s3 = System.getProperty("gropius.test.s3Endpoint")
-            if (s3 == null) {
-                registry.add("gropius.storage.type") { "directory" }
-                registry.add("gropius.storage.directory") { directory.toString() }
-            } else {
-                registry.add("gropius.storage.type") { "s3" }
-                registry.add("gropius.storage.s3.endpoint") { s3 }
-                registry.add("gropius.storage.s3.bucket") { bucket }
-                registry.add("gropius.storage.s3.access-key") { "gropius-test-access" }
-                registry.add("gropius.storage.s3.secret-key") { "gropius-test-secret" }
-            }
         }
-
-        private val bucket = "public-${UUID.randomUUID()}"
     }
 }

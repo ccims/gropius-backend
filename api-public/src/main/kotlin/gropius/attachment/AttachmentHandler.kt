@@ -9,9 +9,7 @@ import gropius.service.attachment.AttachmentException
 import gropius.service.attachment.AttachmentProblem
 import gropius.service.attachment.AttachmentReference
 import gropius.service.attachment.AttachmentService
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.ReceiveChannel
-import kotlinx.coroutines.channels.consumeEach
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
@@ -19,8 +17,11 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.reactive.asFlow
+import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
+import org.springframework.core.ResolvableType
 import org.springframework.core.codec.DecodingException
+import org.springframework.core.io.buffer.DataBuffer
 import org.springframework.core.io.buffer.DataBufferLimitException
 import org.springframework.core.io.buffer.DataBufferUtils
 import org.springframework.core.io.buffer.DefaultDataBufferFactory
@@ -31,16 +32,20 @@ import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.http.codec.multipart.FilePartEvent
 import org.springframework.http.codec.multipart.PartEvent
+import org.springframework.http.codec.multipart.PartEventHttpMessageReader
+import org.springframework.http.server.reactive.ServerHttpRequestDecorator
 import org.springframework.stereotype.Component
-import org.springframework.web.reactive.function.BodyExtractors
 import org.springframework.web.reactive.function.server.ServerRequest
 import org.springframework.web.reactive.function.server.ServerResponse
 import org.springframework.web.reactive.function.server.bodyAndAwait
 import org.springframework.web.reactive.function.server.bodyValueAndAwait
 import org.springframework.web.reactive.function.server.buildAndAwait
 import org.springframework.web.server.ServerWebInputException
+import reactor.core.publisher.Flux
 import java.net.URI
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.function.Consumer
 
 /**
  * Upload and download of images. The same access token as for GraphQL, but only in the `Authorization` header: a token in
@@ -55,18 +60,20 @@ class AttachmentHandler(
 ) {
 
     private val logger = LoggerFactory.getLogger(AttachmentHandler::class.java)
+    private val partReader = PartEventHttpMessageReader()
 
     /**
      * `POST /attachments`, multipart with exactly one part `file`
      */
     suspend fun upload(request: ServerRequest): ServerResponse = answer {
         val user = authenticate(request)
+        val limits = attachmentService.limits
+            ?: throw AttachmentException(AttachmentError.STORAGE_UNAVAILABLE, "No storage for images is configured")
         if (request.headers().contentType().filter { it.isCompatibleWith(MediaType.MULTIPART_FORM_DATA) }.isEmpty) {
             throw invalidUpload()
         }
-        val limits = attachmentService.limits
         val announced = request.headers().contentLength()
-        if (limits != null && announced.isPresent && announced.asLong > limits.maxBytes + MULTIPART_OVERHEAD) {
+        if (announced.isPresent && announced.asLong > limits.maxBytes + MULTIPART_OVERHEAD) {
             throw AttachmentException(AttachmentError.TOO_LARGE, "The file is larger than ${limits.maxBytes} bytes")
         }
         val data = try {
@@ -111,52 +118,58 @@ class AttachmentHandler(
     }
 
     /**
-     * Passes the only part on while it is received, without collecting it first
+     * Passes the only part on while it is received, without collecting it first.
+     *
+     * If the request is refused before its end, the parser must not be cancelled: it would release a buffer twice that may
+     * be in use by another request already. Instead, the request ends early for it.
      */
     private suspend fun <T> receive(request: ServerRequest, block: suspend (String, Flow<ByteBuffer>) -> T): T =
         coroutineScope {
-            val events = request.body(BodyExtractors.toFlux(PartEvent::class.java)).asFlow().buffer(1).produceIn(this)
+            val refused = AtomicBoolean()
+            val body = object : ServerHttpRequestDecorator(request.exchange().request) {
+                override fun getBody(): Flux<DataBuffer> = super.getBody().takeWhile { buffer ->
+                    !refused.get().also { if (it) DataBufferUtils.release(buffer) }
+                }
+            }
+            val events = partReader.read(ResolvableType.forClass(PartEvent::class.java), body, emptyMap()).map(::PartChunk)
+                .onErrorComplete { refused.get() }
+                .contextWrite { it.put(ON_ERROR_DROPPED, Consumer<Throwable> { e -> logger.debug("Dropped: {}", e.toString()) }) }
+                .asFlow().buffer(1).produceIn(this)
             try {
                 val first = events.receiveCatching().let { it.getOrNull() ?: throw (it.exceptionOrNull() ?: invalidUpload()) }
-                if (first !is FilePartEvent || first.name() != "file") {
-                    DataBufferUtils.release(first.content())
-                    throw invalidUpload()
-                }
-                block(first.filename(), content(first, events))
+                if (first.name != "file" || first.filename == null) throw invalidUpload()
+                block(first.filename, content(first, events))
             } finally {
-                events.releaseAndCancel()
+                refused.set(true)
+                withTimeoutOrNull(STOP_TIMEOUT_MS) { while (events.receiveCatching().isSuccess) Unit }
+                events.cancel()
             }
         }
 
     /** The bytes of the part; fails if another part follows */
-    private fun content(first: PartEvent, events: ReceiveChannel<PartEvent>): Flow<ByteBuffer> = flow {
-        emit(first.bytes())
+    private fun content(first: PartChunk, events: ReceiveChannel<PartChunk>): Flow<ByteBuffer> = flow {
+        emit(first.bytes)
         var last = first.isLast
-        events.consumeEach { event ->
-            val bytes = event.bytes()
+        for (chunk in events) {
             if (last) throw invalidUpload()
-            emit(bytes)
-            last = event.isLast
+            emit(chunk.bytes)
+            last = chunk.isLast
         }
         if (!last) throw invalidUpload()
     }
 
-    /** Copies and releases the buffer */
-    private fun PartEvent.bytes(): ByteBuffer {
-        val buffer = content()
-        try {
-            return ByteBuffer.allocate(buffer.readableByteCount()).also { buffer.toByteBuffer(it) }.rewind()
-        } finally {
-            DataBufferUtils.release(buffer)
+    /** Copy of a [PartEvent], whose buffer is released at once: so none can be lost when the request is given up */
+    private class PartChunk(event: PartEvent) {
+        val name: String = event.name()
+        val filename: String? = (event as? FilePartEvent)?.filename()
+        val isLast: Boolean = event.isLast
+        val bytes: ByteBuffer = event.content().let { buffer ->
+            try {
+                ByteBuffer.allocate(buffer.readableByteCount()).also { buffer.toByteBuffer(it) }.rewind()
+            } finally {
+                DataBufferUtils.release(buffer)
+            }
         }
-    }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private fun ReceiveChannel<PartEvent>.releaseAndCancel() {
-        while (true) {
-            DataBufferUtils.release((tryReceive().getOrNull() ?: break).content())
-        }
-        cancel()
     }
 
     private fun isBrokenRequest(e: Throwable) =
@@ -216,6 +229,12 @@ class AttachmentHandler(
     companion object {
         /** Boundaries and headers around the file */
         private const val MULTIPART_OVERHEAD = 64 * 1024
+
+        /** Reactor's key for a handler of errors nobody receives. The parser reports a broken request twice. */
+        private const val ON_ERROR_DROPPED = "reactor.onErrorDropped.local"
+
+        /** How long to wait for the next part of a request that was refused */
+        private const val STOP_TIMEOUT_MS = 1_000L
     }
 
 }
