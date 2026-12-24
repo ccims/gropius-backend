@@ -92,9 +92,10 @@ abstract class AttachmentTestBase : ApiPublicTestBase() {
 
     fun ByteArray.asFlow(): Flow<ByteBuffer> = flowOf(ByteBuffer.wrap(this))
 
-    /** A link of a sync, as api-sync writes it */
+    /** A link of a sync, as api-sync writes it, and its project */
     fun syncLink(image: Image, projectId: String, owned: Boolean) = cypher(
-        "MATCH (a:Attachment {id: \$id}) CREATE (:SyncAttachmentLink {projectId: \$project, owned: \$owned})-[:SYNC_ATTACHMENT]->(a)",
+        "MATCH (a:Attachment {id: \$id}) MERGE (:IMSProject {id: \$project}) " +
+                "CREATE (:SyncAttachmentLink {projectId: \$project, owned: \$owned, state: 'ACTIVE'})-[:SYNC_ATTACHMENT]->(a)",
         "id" to image.id, "project" to projectId, "owned" to owned
     )
 

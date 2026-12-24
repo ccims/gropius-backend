@@ -104,12 +104,14 @@ abstract class AttachmentSyncTestBase : ApiSyncTestBase() {
         fun get(id: String, projectId: String = project): HttpResponse<ByteArray> = send(id, projectId, token) { GET() }
 
         /** Imports a native issue, returns its id */
-        fun import(body: String, changes: List<Map<String, Any?>> = emptyList()): String {
+        fun import(
+            body: String, changes: List<Map<String, Any?>> = emptyList(), trackables: List<String>? = null
+        ): String {
             val nativeId = UUID.randomUUID().toString()
             val input = mapOf(
                 "nativeId" to nativeId, "nativeNumber" to "1", "origin" to "x:issue:$nativeId", "decision" to "NEW_ORIGINAL",
                 "createdAt" to "2020-01-01T10:00:00Z", "authorImsUserId" to author, "title" to "t", "body" to body,
-                "open" to true, "changes" to changes
+                "open" to true, "changes" to changes, "trackableIds" to trackables
             )
             return graphql(
                 "mutation(\$p: String!, \$i: SyncImportIssueInput!) { syncImportIssue(projectId: \$p, input: \$i) { issueId } }",

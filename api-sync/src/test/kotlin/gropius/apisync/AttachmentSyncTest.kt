@@ -2,12 +2,14 @@ package gropius.apisync
 
 import gropius.authorization.GropiusAuthorizationContext
 import gropius.dto.input.issue.UpdateBodyInput
+import gropius.model.architecture.IMSProject
 import gropius.service.attachment.AttachmentService
 import com.expediagroup.graphql.generator.scalars.ID
 import com.expediagroup.graphql.generator.execution.OptionalInput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.reactor.awaitSingle
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Test
 import org.springframework.test.context.DynamicPropertyRegistry
@@ -206,6 +208,102 @@ class AttachmentSyncTest : AttachmentSyncTestBase() {
         assertEquals("UPLOADING", foreign.upsert(uploaded, secretIssue, "UPLOADING").text("state"))
     }
 
+    /**
+     * The upload to the tracker failed, so its text has a link to Gropius with the id. Somebody there puts it into another
+     * issue, whose readers in Gropius may not see the image.
+     */
+    @Test
+    fun `an upload that did not arrive gives no other issue the image`() {
+        val tracker = tracker()
+        val component = createComponent(tracker.fixture.projectId)
+        cypher("MATCH (p:IMSProject {id: \$p}), (t:Trackable {id: \$t}) CREATE (p)-[:SYNC_SCOPE]->(t)", "p" to tracker.project, "t" to component)
+        val reader = createUser().also { grantComponent(component, it, "READ") }
+        val issue = tracker.import("x")
+        val id = upload(tracker.fixture.admin).also { write(tracker.fixture.admin, issue, image(it)) }
+        fun other(text: String) = tracker.import(text, trackables = listOf(component))
+
+        assertEquals(setOf<Any?>(issue), issuesOf(id))
+        for (state in listOf("UPLOADING", "FAILED")) {
+            tracker.upsert(id, issue, state)
+            val other = other(image(id))
+            tracker.apply(other, tracker.comment(image(id)))
+            assertEquals(setOf<Any?>(issue), issuesOf(id), state)
+            assertEquals(404, status(reader, id), state)
+            assertEquals("NOT_FOUND", code(tracker.upsertRaw(id, other, state)))
+        }
+
+        // the retry works, and from then on everybody on the tracker can see the image, and may use it
+        tracker.upsert(id, issue, "UPLOADING")
+        tracker.upsert(id, issue, "ACTIVE", ref("retried"))
+        assertEquals(200, tracker.get(id).statusCode())
+        val other = other(image(id))
+        assertEquals(setOf<Any?>(issue, other), issuesOf(id))
+        assertEquals(200, status(reader, id))
+    }
+
+    @Test
+    fun `an image moves within its issue, whether or not it was uploaded`() {
+        val tracker = tracker()
+        for (state in listOf(null, "UPLOADING", "FAILED", "ACTIVE")) {
+            val issue = tracker.import("x")
+            val id = upload(tracker.fixture.admin).also { write(tracker.fixture.admin, issue, image(it)) }
+            if (state != null) tracker.upsert(id, issue, state, *(if (state == "ACTIVE") arrayOf(ref(id)) else emptyArray()))
+            fun texts() = cypher("MATCH (t)-[:ATTACHMENT_REFERENCE {allowed: true}]->(:Attachment {id: \$id}) RETURN labels(t) AS l", "id" to id)
+                .map { if ("IssueComment" in it["l"] as List<*>) "comment" else "body" }
+            assertEquals(listOf("body"), texts())
+            // removed first and added later, or both at once
+            tracker.apply(issue, tracker.change("body", OffsetDateTime.now().toString(), "body" to "without"))
+            assertEquals(emptyList<Any>(), texts())
+            tracker.apply(issue, tracker.comment(image(id)))
+            assertEquals(listOf("comment"), texts(), "$state")
+            tracker.apply(issue, tracker.change("body", OffsetDateTime.now().toString(), "body" to image(id)), tracker.comment("x ${image(id)}"))
+            assertEquals(3, texts().size, "$state")
+            assertEquals(setOf<Any?>(issue), issuesOf(id))
+        }
+    }
+
+    @Test
+    fun `a user uses an image in two issues`() {
+        val tracker = tracker()
+        val admin = tracker.fixture.admin
+        val issues = List(2) { tracker.import("x") }
+        val id = upload(admin)
+        for (issue in issues) write(admin, issue, image(id))
+        assertEquals(issues.toSet<Any?>(), issuesOf(id))
+        tracker.upsert(id, issues[0], "FAILED", "reason" to "UNAVAILABLE")
+        // each issue may upload it, and each text of the tracker keeps it
+        tracker.upsert(id, issues[1], "UPLOADING")
+        for (issue in issues) tracker.apply(issue, tracker.change("body", OffsetDateTime.now().toString(), "body" to "edited ${image(id)}"), tracker.comment(image(id)))
+        assertEquals(issues.toSet<Any?>(), issuesOf(id))
+    }
+
+    @Test
+    fun `an image is relayed to a second and a third tracker`() {
+        val a = tracker("scopedims", SCOPED_TOKEN)
+        val b = trackerFor(a, "otherims", OTHER_TOKEN)
+        val c = trackerFor(a, "thirdims", OTHER_TOKEN)
+        // the first import of an image found on the tracker, before there is any content
+        val id = a.registerNew()
+        val issue = a.import(image(id))
+        assertEquals(setOf<Any?>(issue), issuesOf(id))
+        val bytes = png().also { a.put(id, it) }
+        for (tracker in listOf(b, c)) {
+            tracker.export(issue)
+            tracker.upsert(id, issue, "UPLOADING")
+            assertContentEquals(bytes, tracker.get(id).body())
+            // somebody answers there with the image, before the upload is recorded
+            tracker.apply(issue, tracker.comment("early ${image(id)}"))
+            tracker.upsert(id, issue, "ACTIVE", ref("copy"))
+            tracker.apply(issue, tracker.comment("late ${image(id)}"))
+        }
+        val references = cypher("MATCH (t)-[r:ATTACHMENT_REFERENCE]->(:Attachment {id: \$id}) RETURN r.allowed AS allowed", "id" to id)
+        assertEquals(List(5) { true }, references.map { it["allowed"] })
+        assertEquals(setOf<Any?>(issue), issuesOf(id))
+        // a new issue on the third tracker
+        val other = c.import(image(id))
+        assertEquals(setOf<Any?>(issue, other), issuesOf(id))
+    }
+
     @Test
     fun `an image goes from one tracker to another`() {
         val a = tracker("scopedims", SCOPED_TOKEN)
@@ -374,6 +472,37 @@ class AttachmentSyncTest : AttachmentSyncTestBase() {
         cleanUpAfter(Duration.ofDays(400))
         assertContentEquals(bytes, b.get(id).body())
     }
+
+    @Test
+    fun `the links of a deleted IMSProject go`() {
+        val a = tracker("scopedims", SCOPED_TOKEN)
+        val b = trackerFor(a, "otherims", OTHER_TOKEN)
+        val (stored, waiting) = List(2) { a.registerNew() }
+        val issue = a.import(image(stored) + image(waiting))
+        val bytes = png().also { a.put(stored, it) }
+        b.upsert(stored, issue, "ACTIVE", ref("copy"))
+        fun links(id: String) = cypher("MATCH (l:SyncAttachmentLink)-[:SYNC_ATTACHMENT]->(:Attachment {id: \$id}) RETURN l.projectId AS p", "id" to id).map { it["p"] }.toSet()
+        runBlocking { cleanup.run() }
+        assertEquals(listOf<Set<Any?>>(setOf(a.project, b.project), setOf(a.project)), listOf(stored, waiting).map(::links))
+
+        inTransaction { imsProjectService.deleteIMSProject(nodeRepository.findById(a.project).awaitSingle() as IMSProject) }
+        runBlocking { cleanup.run() }
+        assertEquals(listOf<Set<Any?>>(setOf(b.project), emptySet()), listOf(stored, waiting).map(::links))
+        // the content stays; what was never fetched is not waited for any more
+        assertContentEquals(bytes, b.get(stored).body())
+        assertEquals(
+            listOf("MISSING", "NO_ACCESS"),
+            cypher("MATCH (a:Attachment {id: \$id}) RETURN a.state AS s, a.reason AS r", "id" to waiting).single().let { listOf(it["s"], it["r"]) }
+        )
+        // no tracker needs the id any more, so the node goes, too
+        b.apply(issue, b.change("body", "2021-01-01T00:00:00Z", "body" to "without"))
+        for (days in listOf(0L, 31, 62)) runBlocking { cleanup.run(OffsetDateTime.now().plusDays(days)) }
+        val left = cypher("MATCH (a:Attachment) WHERE a.id IN \$ids RETURN a.id AS id", "ids" to listOf(stored, waiting)).map { it["id"] }
+        assertEquals(listOf<Any?>(stored), left, "the other tracker still knows the first one")
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private lateinit var imsProjectService: gropius.service.architecture.IMSProjectService
 
     private suspend fun gropiusBlob(id: String) = blobStore.get(AttachmentService.key(id))
 

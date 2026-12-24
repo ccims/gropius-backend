@@ -10,7 +10,7 @@ import gropius.model.issue.Issue
  * (i:Issue)-[:ATTACHMENT {unreferencedSince}]->(a:Attachment)-[:UPLOADED_BY]->(:GropiusUser)
  * (a)-[:_ATTACHMENT {READ: true}]->(i)
  * (:Body|IssueComment)-[:ATTACHMENT_REFERENCE {allowed}]->(a)
- * (:SyncAttachmentLink {projectId, owned})-[:SYNC_ATTACHMENT]->(a)
+ * (:SyncAttachmentLink {projectId, owned, state})-[:SYNC_ATTACHMENT]->(a)
  * ```
  */
 object AttachmentGraph {
@@ -29,7 +29,7 @@ object AttachmentGraph {
      */
     const val REFERENCE = "ATTACHMENT_REFERENCE"
 
-    /** Link of an Attachment in an IMSProject, written by api-sync. Properties: `projectId`, `owned`, ... */
+    /** Link of an Attachment in an IMSProject, written by api-sync. Properties: `projectId`, `owned`, `state`, ... */
     const val SYNC_LINK = "SyncAttachmentLink"
 
     /** SyncAttachmentLink -> Attachment */

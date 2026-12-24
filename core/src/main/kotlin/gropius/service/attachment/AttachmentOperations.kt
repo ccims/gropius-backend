@@ -50,7 +50,7 @@ sealed interface AttachmentWriter {
     /** May bind own uploads and what the user can read */
     class User(val context: GropiusAuthorizationContext) : AttachmentWriter
 
-    /** May bind only attachments with a link in this IMSProject */
+    /** May bind only attachments whose file is on the tracker of this IMSProject, or that belong to the issue already */
     class Sync(val imsProjectId: String) : AttachmentWriter
 }
 

@@ -319,7 +319,11 @@ class AttachmentService(
         )
     }
 
-    /** What the sync may use an attachment for: the projects with a link, and whether it belongs to the issue already */
+    /**
+     * What the sync may use an attachment for: the projects whose tracker has the file, and whether it belongs to the
+     * issue already. A link without the file is not enough: the text on the tracker then has a link to Gropius, whose id
+     * can be read there by people who may not see the image.
+     */
     private class SyncUse(val projects: List<Any?>, val bound: Boolean)
 
     /** Those of [ids] that exist, without the removed ones that are about to be deleted */
@@ -327,7 +331,9 @@ class AttachmentService(
         """
         MATCH (a:Attachment) WHERE a.id IN ${'$'}ids AND (a.state <> 'REMOVED' OR $CAN_BE_FETCHED_AGAIN)
         RETURN a.id AS id, EXISTS { (:Issue {id: ${'$'}issue})-[:${Issue.ATTACHMENT}]->(a) } AS bound,
-            COLLECT { MATCH (l:$SYNC_LINK)-[:$SYNC_LINK_ATTACHMENT]->(a) RETURN l.projectId } AS projects
+            COLLECT {
+                MATCH (l:$SYNC_LINK {state: 'ACTIVE'})-[:$SYNC_LINK_ATTACHMENT]->(a) RETURN l.projectId
+            } AS projects
         """, "ids" to ids.toList(), "issue" to issueId
     ).map { it["id"] as String to SyncUse(it["projects"] as List<*>, it["bound"] as Boolean) }
 

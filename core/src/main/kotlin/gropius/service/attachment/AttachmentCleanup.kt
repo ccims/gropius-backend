@@ -45,6 +45,7 @@ class AttachmentCleanup(private val database: AttachmentDatabase, blobStore: Obj
      */
     suspend fun run(now: OffsetDateTime = OffsetDateTime.now()) {
         val blobs = blobs ?: return
+        deleteLinksOfDeletedProjects()
         markBindings(now)
         markAttachments(now)
         removeBindings(now)
@@ -52,6 +53,34 @@ class AttachmentCleanup(private val database: AttachmentDatabase, blobStore: Obj
         deleteObjects(blobs)
         deleteNodes(now)
         if (claimSearch(now)) deleteUnknownObjects(blobs, now)
+    }
+
+    /**
+     * Nobody syncs a deleted IMSProject any more, so its trackers neither need the id of an attachment nor deliver its
+     * content. Ids are never used again, and a link is only created for a project that exists.
+     */
+    private suspend fun deleteLinksOfDeletedProjects() {
+        val links = database.query(
+            """
+            MATCH (p:IMSProject) WITH collect(p.id) AS projects
+            MATCH (l:$SYNC_LINK) WHERE NOT l.projectId IN projects
+            OPTIONAL MATCH (l)-[:$SYNC_LINK_ATTACHMENT]->(a:Attachment)
+            RETURN elementId(l) AS link, a.id AS id
+            """
+        )
+        each(links) {
+            database.transaction {
+                (it["id"] as String?)?.let { id -> database.lock("Attachment", id) }
+                database.query(
+                    """
+                    MATCH (l:$SYNC_LINK) WHERE elementId(l) = ${'$'}link AND NOT EXISTS { (:IMSProject {id: l.projectId}) }
+                    OPTIONAL MATCH (l)-[:$SYNC_LINK_ATTACHMENT]->(a:Attachment {state: 'PENDING'}) WHERE NOT l.owned
+                    SET a.state = 'MISSING', a.reason = 'NO_ACCESS'
+                    DETACH DELETE l
+                    """, "link" to it["link"]
+                )
+            }
+        }
     }
 
     /** An issue does not use an attachment any more, or uses it again */
