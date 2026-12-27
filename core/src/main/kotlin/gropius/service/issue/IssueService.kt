@@ -2221,7 +2221,7 @@ class IssueService(
     ) {
         checkPermission(
             trackable,
-            Permission(TrackablePermission.MANAGE_ISSUES, authorizationContext),
+            Permission(TrackablePermission.CREATE_ISSUES, authorizationContext),
             "create Issues on the Trackable"
         )
     }
