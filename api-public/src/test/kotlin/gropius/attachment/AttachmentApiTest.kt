@@ -20,6 +20,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.Callable
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -258,6 +259,8 @@ class AttachmentApiTest : AttachmentTestBase() {
             val downloads = List(AttachmentService.MAX_PARALLEL_DOWNLOADS + 2) {
                 async { attachmentService.open(user.context, image.id).content.collect { started.incrementAndGet(); release.await() } }
             }
+            withTimeoutOrNull(30_000) { while (started.get() < AttachmentService.MAX_PARALLEL_DOWNLOADS) delay(50) }
+            // time for the others to start, too, if nothing held them back
             delay(1000)
             assertEquals(AttachmentService.MAX_PARALLEL_DOWNLOADS, started.get())
             assertEquals(200, status(createUser(admin = true), image))
