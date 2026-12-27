@@ -22,11 +22,14 @@ import gropius.repository.architecture.ViewRepository
 import gropius.repository.findById
 import gropius.service.NodeBatchUpdateContext
 import gropius.service.user.permission.ProjectPermissionService
+import gropius.util.JsonNodeMapper
+import gropius.util.propagation.PropagationConfigValidator
 import io.github.graphglue.authorization.Permission
 import io.github.graphglue.model.Node
 import kotlinx.coroutines.reactor.awaitSingle
 import kotlinx.coroutines.reactor.awaitSingleOrNull
 import org.springframework.stereotype.Service
+import tools.jackson.databind.JsonNode
 
 /**
  * Service for [Project]s. Provides functions to create, update and delete
@@ -36,6 +39,8 @@ import org.springframework.stereotype.Service
  * @param componentVersionRepository used to get [ComponentVersion]s by id
  * @param layoutService used to update the layout of a [Project]
  * @param viewRepository used to save the [Project]
+ * @param propagationConfigValidator used to validate the issue propagation rules of a [Project]
+ * @param jsonNodeMapper used to map the issue propagation rules to [String]
  */
 @Service
 class ProjectService(
@@ -43,7 +48,9 @@ class ProjectService(
     private val projectPermissionService: ProjectPermissionService,
     private val componentVersionRepository: ComponentVersionRepository,
     private val layoutService: LayoutService,
-    private val viewRepository: ViewRepository
+    private val viewRepository: ViewRepository,
+    private val propagationConfigValidator: PropagationConfigValidator,
+    private val jsonNodeMapper: JsonNodeMapper
 ) : TrackableService<Project, ProjectRepository>(repository) {
 
     /**
@@ -90,16 +97,36 @@ class ProjectService(
             }
             layoutService.updateLayout(project, input, batchUpdater)
         }
-        if (input.addedPermissions.isPresent || input.removedPermissions.isPresent || input.name.isPresent || input.description.isPresent || input.repositoryURL.isPresent) {
+        if (input.addedPermissions.isPresent || input.removedPermissions.isPresent || input.name.isPresent || input.description.isPresent || input.repositoryURL.isPresent || input.propagationConfig.isPresent) {
             checkPermission(
                 project, Permission(NodePermission.ADMIN, authorizationContext), "update the Project"
             )
+            input.propagationConfig.ifPresent {
+                updatePropagationConfig(project, it as JsonNode?)
+            }
             projectPermissionService.updatePermissionsOfNode(
                 project, input.addedPermissions, input.removedPermissions, authorizationContext
             )
             updateTrackable(project, input)
         }
         return batchUpdater.save(project, nodeRepository)
+    }
+
+    /**
+     * Updates the issue propagation rules of a [Project]
+     * Does not check the authorization status, and does not save the [project]
+     *
+     * @param project the [Project] to update
+     * @param config the new rules, null to remove them
+     * @throws IllegalArgumentException if [config] is not valid
+     */
+    private fun updatePropagationConfig(project: Project, config: JsonNode?) {
+        project.propagationConfig = if (config == null || config.isNull) {
+            null
+        } else {
+            propagationConfigValidator.validate(config)
+            jsonNodeMapper.jsonNodeToDeterministicString(config)
+        }
     }
 
     /**

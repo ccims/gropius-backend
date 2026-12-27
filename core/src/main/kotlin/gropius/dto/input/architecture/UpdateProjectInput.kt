@@ -1,6 +1,7 @@
 package gropius.dto.input.architecture
 
 import com.expediagroup.graphql.generator.annotations.GraphQLDescription
+import com.expediagroup.graphql.generator.annotations.GraphQLType
 import com.expediagroup.graphql.generator.execution.OptionalInput
 import com.expediagroup.graphql.generator.scalars.ID
 import gropius.dto.input.architecture.layout.UpdateLayoutInput
@@ -11,6 +12,13 @@ import gropius.dto.input.architecture.layout.UpdateRelationPartnerLayoutInput
 class UpdateProjectInput(
     @GraphQLDescription("The default view for the project")
     val defaultView: OptionalInput<ID?>,
+    @GraphQLDescription(
+        """The new issue propagation rules of the project, replaces all existing rules, null removes them.
+        Must be a JSON document of version 1 of at most 256 KiB, unknown keys are not allowed.
+        """
+    )
+    @GraphQLType("JSON")
+    val propagationConfig: OptionalInput<Any?>,
     @GraphQLDescription("Defines the new layout of a set of Relations")
     override val relationLayouts: OptionalInput<List<UpdateRelationLayoutInput>>,
     @GraphQLDescription("Defines the new layout of a set of RelationPartners")
