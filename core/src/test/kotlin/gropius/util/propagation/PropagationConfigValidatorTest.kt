@@ -349,14 +349,14 @@ class PropagationConfigValidatorTest {
     @Test
     fun `the size is limited in bytes`() {
         val config = full()
-        val rule = config.path("interComponentRules").path(0) as ObjectNode
-        rule.put("name", "")
+        val field = config.at("/schemas/bug/templatedFields/c") as ObjectNode
+        field.put("value", "")
         val free = PropagationConfigValidator.MAX_BYTES - mapper.writeValueAsBytes(config).size
-        rule.put("name", "a".repeat(free))
+        field.put("value", "a".repeat(free))
         validator.validate(config)
-        rule.put("name", "a".repeat(free + 1))
+        field.put("value", "a".repeat(free + 1))
         assertRefused(config, ": larger than 256 KiB")
-        rule.put("name", "\u00e4".repeat(free / 2 + 1))
+        field.put("value", "\u00e4".repeat(free / 2 + 1))
         assertRefused(config, ": larger than 256 KiB")
     }
 
@@ -418,25 +418,66 @@ class PropagationConfigValidatorTest {
     }
 
     @Test
-    fun `the length of names in filters is limited`() {
-        val start = "/interComponentRules/1/filterRelationStart/name"
-        val dependency = "/intraComponentRules/2/filterDependencyName"
-        for ((pointer, path) in listOf(
-            start to "interComponentRules[1].filterRelationStart.name",
-            "/interComponentRules/1/filterRelationEnd/not/component/or/0/name" to
-                    "interComponentRules[1].filterRelationEnd.not.component.or[0].name",
-            dependency to "intraComponentRules[2].filterDependencyName"
+    fun `the length of texts is limited`() {
+        fun set(config: ObjectNode, pointer: String, text: String) {
+            val parent = config.at(pointer.substringBeforeLast('/'))
+            val key = pointer.substringAfterLast('/')
+            if (parent is ArrayNode) parent.set(key.toInt(), json("\"$text\"")) else (parent as ObjectNode).put(key, text)
+        }
+
+        val atLimit = full()
+        for ((pointer, path, limit) in listOf(
+            Triple("/schemas/bug/name", "schemas.bug.name", 200),
+            Triple("/schemas/bug/title", "schemas.bug.title", 1000),
+            Triple("/schemas/bug/characteristics/0", "schemas.bug.characteristics[0]", 200),
+            Triple("/interComponentRules/1/name", "interComponentRules[1].name", 200),
+            Triple("/intraComponentRules/0/name", "intraComponentRules[0].name", 200),
+            Triple("/intraComponentRules/2/name", "intraComponentRules[2].name", 200),
+            Triple(
+                "/interComponentRules/1/filterIssue/and/0/characteristics/0",
+                "interComponentRules[1].filterIssue.and[0].characteristics[0]", 200
+            ),
+            Triple(
+                "/interComponentRules/1/filterRelationStart/name", "interComponentRules[1].filterRelationStart.name", 200
+            ),
+            Triple(
+                "/interComponentRules/1/filterRelationEnd/not/component/or/0/name",
+                "interComponentRules[1].filterRelationEnd.not.component.or[0].name", 200
+            ),
+            Triple("/intraComponentRules/2/filterDependencyName", "intraComponentRules[2].filterDependencyName", 200)
         )) {
-            assertRefused(pointer, "\"${"*".repeat(201)}\"", "$path: longer than 200 characters")
+            // two bytes in UTF-8, one character
+            set(atLimit, pointer, "\u00e4".repeat(limit))
+            val config = full().also { set(it, pointer, "a".repeat(limit + 1)) }
+            assertRefused(config, " at $path: longer than $limit characters")
         }
-        val config = full()
-        for (pointer in listOf(start, dependency)) {
-            (config.at(pointer.substringBeforeLast('/')) as ObjectNode).put(pointer.substringAfterLast('/'), "*".repeat(200))
+        validator.validate(atLimit)
+        // two UTF-16 units each
+        set(atLimit, "/schemas/bug/name", "\ud83d\ude00".repeat(100))
+        validator.validate(atLimit)
+        set(atLimit, "/schemas/bug/name", "\ud83d\ude00".repeat(101))
+        assertRefused(atLimit, " at schemas.bug.name: longer than 200 characters")
+    }
+
+    @Test
+    fun `the characteristics and templated fields of a schema are limited`() {
+        fun characteristics(count: Int) = List(count) { "\"c$it\"" }.toString()
+        fun fields(count: Int) = List(count) { "\"f$it\": ${if (it % 2 == 0) "true" else """{"value": 1}"""}" }
+            .joinToString(prefix = "{", postfix = "}")
+
+        val atLimit = full()
+        for (schema in listOf("bug", "ask")) {
+            (atLimit.path("schemas").path(schema) as ObjectNode)
+                .set("characteristics", json(characteristics(100))).set("templatedFields", json(fields(200)))
         }
-        // names of rules and schemas are no patterns
-        (config.at("/interComponentRules/0") as ObjectNode).put("name", "a".repeat(201))
-        (config.at("/schemas/bug") as ObjectNode).put("name", "a".repeat(201))
-        validator.validate(config)
+        validator.validate(atLimit)
+        assertRefused(
+            "/schemas/bug/characteristics", characteristics(101),
+            "schemas.bug.characteristics: more than 100 characteristics"
+        )
+        assertRefused(
+            "/schemas/bug/templatedFields", fields(201), "schemas.bug.templatedFields: more than 200 templated fields"
+        )
     }
 
     @Test
@@ -464,11 +505,10 @@ class PropagationConfigValidatorTest {
             assertRefused(minimum().also { it.set("interComponentRules", wide) }, ": larger than 256 KiB")
 
             // a long key above many problems must not be copied for each of them
-            val longKey = minimum()
-            val fields = mapper.createObjectNode()
-            repeat(8000) { fields.set("f$it", json("true")) }
-            val schema = (full().at("/schemas/copy") as ObjectNode).also { it.set("templatedFields", fields) }
-            (longKey.path("schemas") as ObjectNode).set("k".repeat(100_000), schema)
+            val longKey = full()
+            val values = List(1900) { 1 }
+            (longKey.at("/interComponentRules/1/filterRelationStart/templatedFields") as ObjectNode)
+                .set("k".repeat(100_000), json("""{"op": "in", "value": $values}"""))
             repeat(50) { validator.validate(longKey) }
         }
     }

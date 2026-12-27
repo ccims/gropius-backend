@@ -43,8 +43,20 @@ class PropagationConfigValidator {
          */
         const val MAX_FILTER_PARTS = 2000
 
-        /** The maximum length of a text with wildcards in a filter, in UTF-16 units like in JavaScript */
-        const val MAX_PATTERN_LENGTH = 200
+        /**
+         * The maximum length of each `name` (of rules, of schemas and in filters), `filterDependencyName` and
+         * characteristic, in UTF-16 units like in JavaScript
+         */
+        const val MAX_NAME_LENGTH = 200
+
+        /** The maximum length of the title of a schema, in UTF-16 units */
+        const val MAX_TITLE_LENGTH = 1000
+
+        /** The maximum number of characteristics of a schema */
+        const val MAX_SCHEMA_CHARACTERISTICS = 100
+
+        /** The maximum number of templated fields of a schema */
+        const val MAX_SCHEMA_FIELDS = 200
 
         /**
          * How deep objects and arrays may be nested at all. The deepest filter needs less than half of it, so this only
@@ -118,14 +130,18 @@ class PropagationConfigValidator {
             setOf("name", "template", "type", "state", "title", "templatedFields", "characteristics"),
             setOf("relationToSource")
         )
-        schema["name"].requireString()
+        schema["name"].requireText()
         for (key in listOf("template", "type", "state")) {
             if (!schema[key].isTrue) schema[key].requireString("must be a string or true")
         }
         val title = schema["title"]
-        if (!title.isTrue && !title.value.isNull) title.requireString("must be a string, true or null")
+        if (!title.isTrue && !title.value.isNull) title.requireText(MAX_TITLE_LENGTH, "must be a string, true or null")
         if (!schema["templatedFields"].isTrue) {
-            for (field in schema["templatedFields"].entries("must be an object or true")) {
+            val fields = schema["templatedFields"].entries("must be an object or true")
+            if (fields.size > MAX_SCHEMA_FIELDS) {
+                schema["templatedFields"].fail("more than $MAX_SCHEMA_FIELDS templated fields")
+            }
+            for (field in fields) {
                 if (!field.isTrue) {
                     field.requireObject("must be true or an object with the key value")
                     field.requireKeys(setOf("value"))
@@ -137,7 +153,11 @@ class PropagationConfigValidator {
             if (!it["type"].value.isNull) it["type"].requireString("must be a string or null")
             it["direction"].requireOneOf(setOf("incoming", "outgoing"))
         }
-        schema["characteristics"].requireStrings()
+        val characteristics = schema["characteristics"].items()
+        if (characteristics.size > MAX_SCHEMA_CHARACTERISTICS) {
+            schema["characteristics"].fail("more than $MAX_SCHEMA_CHARACTERISTICS characteristics")
+        }
+        characteristics.forEach { it.requireText() }
     }
 
     private fun validateInterComponentRule(rule: Element, schemas: JsonNode) {
@@ -146,7 +166,7 @@ class PropagationConfigValidator {
                 "name", "filterIssue", "filterRelation", "filterRelationStart", "filterRelationEnd", "direction", "schema"
             )
         )
-        rule["name"].requireString()
+        rule["name"].requireText()
         validateFilter(rule["filterIssue"], ISSUE_FILTER)
         validateFilter(rule["filterRelation"], RELATION_FILTER)
         validateFilter(rule["filterRelationStart"], PARTNER_FILTER)
@@ -168,12 +188,12 @@ class PropagationConfigValidator {
             directions = setOf("component-interface", "interface-component", "both")
         } else {
             rule.requireKeys(required + setOf("filterIncoming", "filterOutgoing"), setOf("filterDependencyName"))
-            rule.optional("filterDependencyName")?.requirePattern()
+            rule.optional("filterDependencyName")?.requireText()
             validateFilter(rule["filterIncoming"], NODE_FILTER)
             validateFilter(rule["filterOutgoing"], NODE_FILTER)
             directions = DIRECTIONS
         }
-        rule["name"].requireString()
+        rule["name"].requireText()
         validateFilter(rule["filterIssue"], ISSUE_FILTER)
         validateFilter(rule["filterComponent"], NODE_FILTER)
         rule["direction"].requireOneOf(directions)
@@ -207,9 +227,12 @@ class PropagationConfigValidator {
     private fun validateCondition(filter: Element, keys: Set<String>, depth: Int) {
         filter.requireKeys(emptySet(), keys)
         for (key in listOf("template", "type", "state", "characteristics")) {
-            filter.optional(key)?.requireStrings(Element::countFilterPart)
+            filter.optional(key)?.items()?.forEach {
+                if (key == "characteristics") it.requireText() else it.requireString()
+                it.countFilterPart()
+            }
         }
-        filter.optional("name")?.requirePattern()
+        filter.optional("name")?.requireText()
         filter.optional("kind")?.requireOneOf(setOf("component", "interface"))
         filter.optional("component")?.let { validateFilter(it, NODE_FILTER, depth) }
         filter.optional("templatedFields")?.entries()?.forEach(::validateFieldCondition)
@@ -268,14 +291,8 @@ class PropagationConfigValidator {
         fun requireString(message: String = "must be a string"): String =
             if (value.isString) value.stringValue() else fail(message)
 
-        /** Requires an array of strings, [onEach] is called for each of them */
-        fun requireStrings(onEach: (Element) -> Unit = {}) = items().forEach {
-            it.requireString()
-            onEach(it)
-        }
-
-        fun requirePattern() {
-            if (requireString().length > MAX_PATTERN_LENGTH) fail("longer than $MAX_PATTERN_LENGTH characters")
+        fun requireText(maxLength: Int = MAX_NAME_LENGTH, message: String = "must be a string") {
+            if (requireString(message).length > maxLength) fail("longer than $maxLength characters")
         }
 
         fun countFilterPart() {

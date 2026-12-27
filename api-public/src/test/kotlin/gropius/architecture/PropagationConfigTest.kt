@@ -132,11 +132,12 @@ class PropagationConfigTest : ApiPublicTestBase() {
     fun `a document of the maximum size fits into a request`() {
         val (project, admin) = projectWithAdmin()
         val large = config.deepCopy()
-        val rule = large.at("/interComponentRules/0") as ObjectNode
-        rule.put("name", "a".repeat(256 * 1024 - objectMapper.writeValueAsBytes(config).size + "Rule".length))
+        val value = large.at("/schemas/copy/templatedFields/a/value/3") as ObjectNode
+        value.put("b", "")
+        value.put("b", "a".repeat(256 * 1024 - objectMapper.writeValueAsBytes(large).size))
         assertEquals(large, update(project, admin, "propagationConfig" to large))
         assertEquals(large, read(project))
-        rule.put("name", rule.path("name").asString() + "a")
+        value.put("b", value.path("b").asString() + "a")
         assertContains(updateRefused(project, admin, large), "larger than 256 KiB")
     }
 

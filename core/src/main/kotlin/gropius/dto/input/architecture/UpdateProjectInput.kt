@@ -16,6 +16,7 @@ class UpdateProjectInput(
         """The new issue propagation rules of the project, replaces all existing rules, null removes them.
         Must be a JSON document of version 1, unknown keys are not allowed.
         At most 256 KiB, 200 rules, 100 schemas, and 2000 filter parts in all rules together.
+        Names, titles, characteristics and the fields of a schema are limited, too.
         """
     )
     @GraphQLType("JSON")
