@@ -16,15 +16,15 @@ class PermissionFieldTest : ApiPublicTestBase() {
             query(${'$'}id: ID!) {
                 node(id: ${'$'}id) {
                     id
-                    ... on Component { manageComponent: hasPermission(permission: ADMIN) }
-                    ... on Project { manageProject: hasPermission(permission: ADMIN) }
+                    ... on Component { onComponent: hasPermission(permission: MANAGE_ISSUES) }
+                    ... on Project { onProject: hasPermission(permission: MANAGE_ISSUES) }
                 }
             }
             """, mapOf("id" to project)
         ).path("node")
         assertEquals(project, node.path("id").asText())
-        assertTrue(node.path("manageProject").asBoolean())
-        assertTrue(node.path("manageComponent").isMissingNode)
+        assertTrue(node.path("onProject").asBoolean())
+        assertTrue(node.path("onComponent").isMissingNode)
     }
 
 }
