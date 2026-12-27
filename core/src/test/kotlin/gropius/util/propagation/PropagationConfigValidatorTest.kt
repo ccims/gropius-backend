@@ -361,6 +361,85 @@ class PropagationConfigValidatorTest {
     }
 
     @Test
+    fun `the number of filter parts is limited`() {
+        val limit = PropagationConfigValidator.MAX_FILTER_PARTS
+        val message = "more than 2000 filter parts in the document"
+
+        /** Two rules: the first has [first], the second has [second], their six other filters are one part each */
+        fun config(first: String, second: String = "{}") = minimum().also {
+            it.set("schemas", full().path("schemas"))
+            val inter = full().at("/interComponentRules/0") as ObjectNode
+            (it.path("interComponentRules") as ArrayNode).add(inter.set("filterRelationStart", json(first)))
+            val intra = full().at("/intraComponentRules/3") as ObjectNode
+            (it.path("intraComponentRules") as ArrayNode).add(intra.set("filterOutgoing", json(second)))
+        }
+
+        fun ids(count: Int) = List(count) { "\"i\"" }.toString()
+
+        // every kind of part, with the number of parts besides the ids in the list
+        for ((filter, parts) in listOf<Pair<(String) -> String, Int>>(
+            { ids: String -> """{"template": $ids}""" } to 1,
+            { ids: String -> """{"templatedFields": {"a": {"op": "in", "value": $ids}}}""" } to 2,
+            { ids: String -> """{"and": [{}, {}, {"template": $ids}]}""" } to 4,
+            { ids: String -> """{"or": [{}, {"template": $ids}]}""" } to 3,
+            { ids: String -> """{"not": {"template": $ids}}""" } to 2,
+            { ids: String -> """{"component": {"template": $ids}}""" } to 2,
+            { ids: String ->
+                """{"template": $ids, "templatedFields": {"a": {"op": "exists"}, "b": {"op": "equals", "value": [1, 2]}}}"""
+            } to 3,
+            // not counted
+            { ids: String -> """{"kind": "component", "name": "*", "template": $ids}""" } to 1
+        )) {
+            // seven other filters
+            validator.validate(config(filter(ids(limit - parts - 7))))
+            assertFailsWith<IllegalArgumentException> { validator.validate(config(filter(ids(limit - parts - 6)))) }
+        }
+        for (key in listOf("template", "type", "state", "characteristics")) {
+            fun issues(count: Int) = config("{}").also {
+                (it.at("/interComponentRules/0") as ObjectNode).set("filterIssue", json("""{"$key": ${ids(count)}}"""))
+            }
+            validator.validate(issues(limit - 8))
+            assertFailsWith<IllegalArgumentException> { validator.validate(issues(limit - 7)) }
+        }
+
+        // spread over two rules, neither is too large alone
+        validator.validate(config("""{"template": ${ids(1000)}}""", """{"template": ${ids(limit - 1008)}}"""))
+        assertRefused(
+            config("""{"template": ${ids(1000)}}""", """{"template": ${ids(limit - 1007)}}"""),
+            " at intraComponentRules[0].filterComponent: $message"
+        )
+        // three filters come first
+        assertRefused(
+            config("""{"template": ${ids(limit)}}"""),
+            " at interComponentRules[0].filterRelationStart.template[1997]: $message"
+        )
+        // the next document starts at zero
+        validator.validate(full())
+    }
+
+    @Test
+    fun `the length of names in filters is limited`() {
+        val start = "/interComponentRules/1/filterRelationStart/name"
+        val dependency = "/intraComponentRules/2/filterDependencyName"
+        for ((pointer, path) in listOf(
+            start to "interComponentRules[1].filterRelationStart.name",
+            "/interComponentRules/1/filterRelationEnd/not/component/or/0/name" to
+                    "interComponentRules[1].filterRelationEnd.not.component.or[0].name",
+            dependency to "intraComponentRules[2].filterDependencyName"
+        )) {
+            assertRefused(pointer, "\"${"*".repeat(201)}\"", "$path: longer than 200 characters")
+        }
+        val config = full()
+        for (pointer in listOf(start, dependency)) {
+            (config.at(pointer.substringBeforeLast('/')) as ObjectNode).put(pointer.substringAfterLast('/'), "*".repeat(200))
+        }
+        // names of rules and schemas are no patterns
+        (config.at("/interComponentRules/0") as ObjectNode).put("name", "a".repeat(201))
+        (config.at("/schemas/bug") as ObjectNode).put("name", "a".repeat(201))
+        validator.validate(config)
+    }
+
+    @Test
     fun `values of templated fields are free up to the total depth`() {
         fun withValue(depth: Int) = full().also {
             (it.at("/schemas/bug/templatedFields/b") as ObjectNode).set("value", json("[".repeat(depth) + "]".repeat(depth)))

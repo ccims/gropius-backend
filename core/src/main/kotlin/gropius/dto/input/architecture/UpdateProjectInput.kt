@@ -14,7 +14,8 @@ class UpdateProjectInput(
     val defaultView: OptionalInput<ID?>,
     @GraphQLDescription(
         """The new issue propagation rules of the project, replaces all existing rules, null removes them.
-        Must be a JSON document of version 1 of at most 256 KiB, unknown keys are not allowed.
+        Must be a JSON document of version 1, unknown keys are not allowed.
+        At most 256 KiB, 200 rules, 100 schemas, and 2000 filter parts in all rules together.
         """
     )
     @GraphQLType("JSON")

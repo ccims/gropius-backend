@@ -37,6 +37,16 @@ class PropagationConfigValidator {
         const val MAX_FILTER_DEPTH = 10
 
         /**
+         * The maximum number of filter parts in all rules together, as each part is work for the browser of everyone who
+         * uses the rules. Parts are: each filter object (conditions, `and`, `or`, `not` and `component`), each field
+         * condition, and each entry of a `template`, `type`, `state`, `characteristics` or `in` list of a filter.
+         */
+        const val MAX_FILTER_PARTS = 2000
+
+        /** The maximum length of a text with wildcards in a filter, in UTF-16 units like in JavaScript */
+        const val MAX_PATTERN_LENGTH = 200
+
+        /**
          * How deep objects and arrays may be nested at all. The deepest filter needs less than half of it, so this only
          * limits the free JSON values of templated fields.
          */
@@ -158,7 +168,7 @@ class PropagationConfigValidator {
             directions = setOf("component-interface", "interface-component", "both")
         } else {
             rule.requireKeys(required + setOf("filterIncoming", "filterOutgoing"), setOf("filterDependencyName"))
-            rule.optional("filterDependencyName")?.requireString()
+            rule.optional("filterDependencyName")?.requirePattern()
             validateFilter(rule["filterIncoming"], NODE_FILTER)
             validateFilter(rule["filterOutgoing"], NODE_FILTER)
             directions = DIRECTIONS
@@ -178,6 +188,7 @@ class PropagationConfigValidator {
      */
     private fun validateFilter(filter: Element, keys: Set<String>, depth: Int = 0) {
         filter.requireObject()
+        filter.countFilterPart()
         val combination = COMBINATIONS.firstOrNull(filter.value::has)
         if (combination == null) {
             validateCondition(filter, keys, depth)
@@ -196,9 +207,9 @@ class PropagationConfigValidator {
     private fun validateCondition(filter: Element, keys: Set<String>, depth: Int) {
         filter.requireKeys(emptySet(), keys)
         for (key in listOf("template", "type", "state", "characteristics")) {
-            filter.optional(key)?.requireStrings()
+            filter.optional(key)?.requireStrings(Element::countFilterPart)
         }
-        filter.optional("name")?.requireString()
+        filter.optional("name")?.requirePattern()
         filter.optional("kind")?.requireOneOf(setOf("component", "interface"))
         filter.optional("component")?.let { validateFilter(it, NODE_FILTER, depth) }
         filter.optional("templatedFields")?.entries()?.forEach(::validateFieldCondition)
@@ -206,10 +217,11 @@ class PropagationConfigValidator {
 
     private fun validateFieldCondition(condition: Element) {
         condition.requireKeys(setOf("op"), setOf("value"))
+        condition.countFilterPart()
         val value = condition["value"]
         when (condition["op"].requireOneOf(setOf("equals", "notEquals", "in", "less", "greater", "exists"))) {
             "equals", "notEquals" -> condition.requireKeys(setOf("op", "value"))
-            "in" -> value.items()
+            "in" -> value.items().forEach(Element::countFilterPart)
             "less", "greater" -> if (!value.value.isNumber) value.requireString("must be a number or a string")
             "exists" -> if (condition.value.has("value")) value.fail("is not allowed for exists")
         }
@@ -223,6 +235,9 @@ class PropagationConfigValidator {
      * @param key the key or the index in [parent]
      */
     private class Element(val value: JsonNode, private val parent: Element?, private val key: Any?) {
+
+        /** The number of filter parts so far, in the only element of an array shared by the whole document */
+        private val filterParts: IntArray = parent?.filterParts ?: intArrayOf(0)
 
         val isTrue get() = value.isBoolean && value.booleanValue()
 
@@ -253,7 +268,19 @@ class PropagationConfigValidator {
         fun requireString(message: String = "must be a string"): String =
             if (value.isString) value.stringValue() else fail(message)
 
-        fun requireStrings() = items().forEach { it.requireString() }
+        /** Requires an array of strings, [onEach] is called for each of them */
+        fun requireStrings(onEach: (Element) -> Unit = {}) = items().forEach {
+            it.requireString()
+            onEach(it)
+        }
+
+        fun requirePattern() {
+            if (requireString().length > MAX_PATTERN_LENGTH) fail("longer than $MAX_PATTERN_LENGTH characters")
+        }
+
+        fun countFilterPart() {
+            if (++filterParts[0] > MAX_FILTER_PARTS) fail("more than $MAX_FILTER_PARTS filter parts in the document")
+        }
 
         fun requireOneOf(allowed: Set<String>): String {
             val message = "must be one of ${allowed.joinToString()}"
