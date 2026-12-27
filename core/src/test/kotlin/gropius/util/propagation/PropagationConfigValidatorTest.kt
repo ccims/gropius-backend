@@ -255,6 +255,37 @@ class PropagationConfigValidatorTest {
     }
 
     @Test
+    fun `the value of a field condition fits its operator`() {
+        val path = "interComponentRules[1].filterRelationStart.templatedFields.a"
+        fun condition(op: String, value: String?) =
+            if (value == null) """{"op": "$op"}""" else """{"op": "$op", "value": $value}"""
+
+        val values = listOf(null, "null", "true", "1", "1.5", "\"text\"", "[]", "[1, null]", "{}")
+        val numberOrText = setOf("1", "1.5", "\"text\"")
+        for ((op, allowed, message) in listOf(
+            Triple("equals", values.toSet() - null, null),
+            Triple("notEquals", values.toSet() - null, null),
+            Triple("in", setOf("[]", "[1, null]"), "must be an array"),
+            Triple("less", numberOrText, "must be a number or a string"),
+            Triple("greater", numberOrText, "must be a number or a string"),
+            Triple("exists", setOf(null), "is not allowed for exists")
+        )) {
+            for (value in values) {
+                val pointer = "/interComponentRules/1/filterRelationStart/templatedFields/a"
+                if (value in allowed) {
+                    val config = full()
+                    (config.at(pointer.substringBeforeLast('/')) as ObjectNode).set("a", json(condition(op, value)))
+                    validator.validate(config)
+                } else {
+                    assertRefused(
+                        pointer, condition(op, value), "$path.value: ${if (value == null) "is missing" else message}"
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
     fun `a combination of filters has no other keys`() {
         for (other in listOf(""""or": []""", """"template": []""", """"x": 1""")) {
             assertRefused(

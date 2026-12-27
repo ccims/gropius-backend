@@ -201,9 +201,17 @@ class PropagationConfigValidator {
         filter.optional("name")?.requireString()
         filter.optional("kind")?.requireOneOf(setOf("component", "interface"))
         filter.optional("component")?.let { validateFilter(it, NODE_FILTER, depth) }
-        filter.optional("templatedFields")?.entries()?.forEach {
-            it.requireKeys(setOf("op"), setOf("value"))
-            it["op"].requireOneOf(setOf("equals", "notEquals", "in", "less", "greater", "exists"))
+        filter.optional("templatedFields")?.entries()?.forEach(::validateFieldCondition)
+    }
+
+    private fun validateFieldCondition(condition: Element) {
+        condition.requireKeys(setOf("op"), setOf("value"))
+        val value = condition["value"]
+        when (condition["op"].requireOneOf(setOf("equals", "notEquals", "in", "less", "greater", "exists"))) {
+            "equals", "notEquals" -> condition.requireKeys(setOf("op", "value"))
+            "in" -> value.items()
+            "less", "greater" -> if (!value.value.isNumber) value.requireString("must be a number or a string")
+            "exists" -> if (condition.value.has("value")) value.fail("is not allowed for exists")
         }
     }
 
