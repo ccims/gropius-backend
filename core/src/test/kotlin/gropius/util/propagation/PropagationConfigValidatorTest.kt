@@ -1,0 +1,366 @@
+package gropius.util.propagation
+
+import org.junit.jupiter.api.assertTimeoutPreemptively
+import tools.jackson.databind.JsonNode
+import tools.jackson.databind.json.JsonMapper
+import tools.jackson.databind.node.ArrayNode
+import tools.jackson.databind.node.ObjectNode
+import java.time.Duration
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+class PropagationConfigValidatorTest {
+
+    private val mapper = JsonMapper()
+    private val validator = PropagationConfigValidator()
+
+    private fun json(text: String): JsonNode = mapper.readTree(text)
+
+    private fun minimum() =
+        json("""{"version": 1, "schemas": {}, "interComponentRules": [], "intraComponentRules": []}""") as ObjectNode
+
+    /** Uses every key and every kind of value at least once */
+    private fun full() = json(
+        """{
+            "version": 1,
+            "schemas": {
+                "copy": {
+                    "name": "As the source", "template": true, "type": true, "state": true, "title": true,
+                    "templatedFields": true, "characteristics": []
+                },
+                "bug": {
+                    "name": "Bug", "template": "t1", "type": "y1", "state": "s1", "title": "Check it",
+                    "templatedFields": {"a": true, "b": {"value": {"any": [1, null]}}, "c": {"value": null}},
+                    "relationToSource": {"type": "r1", "direction": "outgoing"}, "characteristics": ["security"]
+                },
+                "ask": {
+                    "name": "Ask", "template": "t1", "type": "y1", "state": "s1", "title": null, "templatedFields": {},
+                    "relationToSource": {"type": null, "direction": "incoming"}, "characteristics": []
+                }
+            },
+            "interComponentRules": [
+                {
+                    "name": "All", "filterIssue": {}, "filterRelation": {}, "filterRelationStart": {},
+                    "filterRelationEnd": {}, "direction": "both", "schema": "copy"
+                },
+                {
+                    "name": "Some",
+                    "filterIssue": {"and": [
+                        {"template": ["t1"], "type": ["y1"], "state": ["s1"], "characteristics": ["security"]},
+                        {"not": {"templatedFields": {"a": {"op": "equals", "value": {"x": 1}}, "b": {"op": "exists"}}}}
+                    ]},
+                    "filterRelation": {"or": [
+                        {"template": ["t2"], "templatedFields": {"a": {"op": "in", "value": [1, 2]}}}, {"and": []}
+                    ]},
+                    "filterRelationStart": {
+                        "kind": "component", "name": "Shop*", "template": ["t3"],
+                        "templatedFields": {"a": {"op": "less", "value": 1}, "b": {"op": "greater", "value": 1}}
+                    },
+                    "filterRelationEnd": {"not": {
+                        "kind": "interface", "component": {"or": [{"name": "*"}, {"template": []}]},
+                        "templatedFields": {"a": {"op": "notEquals", "value": null}}
+                    }},
+                    "direction": "forward", "schema": "bug"
+                },
+                {
+                    "name": "", "filterIssue": {}, "filterRelation": {}, "filterRelationStart": {},
+                    "filterRelationEnd": {}, "direction": "backward", "schema": "ask"
+                }
+            ],
+            "intraComponentRules": [
+                {
+                    "kind": "component-interface", "name": "Down", "filterIssue": {"type": []},
+                    "filterComponent": {"name": "a"}, "filterInterface": {"not": {"name": "b"}},
+                    "direction": "component-interface"
+                },
+                {
+                    "kind": "component-interface", "name": "Up", "filterIssue": {}, "filterComponent": {},
+                    "filterInterface": {}, "direction": "interface-component"
+                },
+                {
+                    "kind": "interface-interface", "name": "Through", "filterIssue": {}, "filterComponent": {},
+                    "filterDependencyName": "uses", "filterIncoming": {"name": "in"}, "filterOutgoing": {"name": "out"},
+                    "direction": "forward"
+                },
+                {
+                    "kind": "interface-interface", "name": "Both", "filterIssue": {}, "filterComponent": {},
+                    "filterIncoming": {}, "filterOutgoing": {}, "direction": "both"
+                }
+            ]
+        }"""
+    ) as ObjectNode
+
+    private fun assertRefused(config: JsonNode, message: String) {
+        assertEquals("Invalid propagationConfig$message", assertFailsWith<IllegalArgumentException> {
+            validator.validate(config)
+        }.message)
+    }
+
+    /** Sets the value at a JSON pointer in the full document, or removes it if there is no value */
+    private fun assertRefused(pointer: String, value: String?, message: String) {
+        val config = full()
+        val parent = config.at(pointer.substringBeforeLast('/'))
+        val key = pointer.substringAfterLast('/')
+        when {
+            parent is ArrayNode -> parent.set(key.toInt(), json(value!!))
+            value == null -> assertTrue((parent as ObjectNode).remove(key) != null, "nothing at $pointer")
+            else -> (parent as ObjectNode).set(key, json(value))
+        }
+        assertRefused(config, " at $message")
+    }
+
+    @Test
+    fun `the minimum and the full document are valid`() {
+        validator.validate(minimum())
+        validator.validate(full())
+    }
+
+    @Test
+    fun `the document must be an object of version 1`() {
+        for (text in listOf("[]", "\"text\"", "1", "true", "null")) {
+            assertRefused(json(text), ": must be an object")
+        }
+        assertRefused(json("{}"), " at version: is missing")
+        for (version in listOf("2", "0", "\"1\"", "1.5", "true", "null", "4294967297")) {
+            assertRefused("/version", version, "version: must be 1")
+        }
+        // the version decides which keys there are
+        assertRefused(json("""{"version": 2, "rules": []}"""), " at version: must be 1")
+    }
+
+    @Test
+    fun `unknown keys are refused everywhere`() {
+        val inter = "/interComponentRules/1"
+        for ((pointer, path) in listOf(
+            "/x" to "x",
+            "/schemas/bug/x" to "schemas.bug.x",
+            "/schemas/bug/relationToSource/x" to "schemas.bug.relationToSource.x",
+            "/schemas/bug/templatedFields/b/x" to "schemas.bug.templatedFields.b.x",
+            "$inter/x" to "interComponentRules[1].x",
+            "$inter/filterIssue/and/0/name" to "interComponentRules[1].filterIssue.and[0].name",
+            "$inter/filterIssue/and/1/not/templatedFields/a/x" to
+                    "interComponentRules[1].filterIssue.and[1].not.templatedFields.a.x",
+            "$inter/filterRelation/or/0/name" to "interComponentRules[1].filterRelation.or[0].name",
+            "$inter/filterRelationStart/type" to "interComponentRules[1].filterRelationStart.type",
+            "$inter/filterRelationEnd/not/component/or/0/kind" to
+                    "interComponentRules[1].filterRelationEnd.not.component.or[0].kind",
+            "/intraComponentRules/0/schema" to "intraComponentRules[0].schema",
+            "/intraComponentRules/0/filterDependencyName" to "intraComponentRules[0].filterDependencyName",
+            "/intraComponentRules/0/filterComponent/kind" to "intraComponentRules[0].filterComponent.kind",
+            "/intraComponentRules/2/filterInterface" to "intraComponentRules[2].filterInterface"
+        )) {
+            assertRefused(pointer, "\"x\"", "$path: unknown key")
+        }
+    }
+
+    @Test
+    fun `missing keys are refused`() {
+        for (key in listOf("version", "schemas", "interComponentRules", "intraComponentRules")) {
+            assertRefused("/$key", null, "$key: is missing")
+        }
+        for (key in listOf("name", "template", "type", "state", "title", "templatedFields", "characteristics")) {
+            assertRefused("/schemas/bug/$key", null, "schemas.bug.$key: is missing")
+        }
+        for (key in listOf("type", "direction")) {
+            assertRefused(
+                "/schemas/bug/relationToSource/$key", null, "schemas.bug.relationToSource.$key: is missing"
+            )
+        }
+        for (rule in listOf("interComponentRules" to 1, "intraComponentRules" to 0, "intraComponentRules" to 3)) {
+            val (list, index) = rule
+            for (key in full().path(list).path(index).propertyNames()) {
+                assertRefused("/$list/$index/$key", null, "$list[$index].$key: is missing")
+            }
+        }
+        assertRefused(
+            "/interComponentRules/1/filterRelation/or/0/templatedFields/a/op", null,
+            "interComponentRules[1].filterRelation.or[0].templatedFields.a.op: is missing"
+        )
+    }
+
+    @Test
+    fun `values of the wrong type are refused`() {
+        val schema = "/schemas/bug"
+        val inter = "/interComponentRules/1"
+        for ((pointer, value, message) in listOf(
+            Triple("/schemas", "[]", "schemas: must be an object"),
+            Triple("/interComponentRules", "{}", "interComponentRules: must be an array"),
+            Triple("/intraComponentRules", "null", "intraComponentRules: must be an array"),
+            Triple(schema, "true", "schemas.bug: must be an object"),
+            Triple("$schema/name", "null", "schemas.bug.name: must be a string"),
+            Triple("$schema/template", "false", "schemas.bug.template: must be a string or true"),
+            Triple("$schema/type", "null", "schemas.bug.type: must be a string or true"),
+            Triple("$schema/state", "1", "schemas.bug.state: must be a string or true"),
+            Triple("$schema/title", "false", "schemas.bug.title: must be a string, true or null"),
+            Triple("$schema/templatedFields", "null", "schemas.bug.templatedFields: must be an object or true"),
+            Triple(
+                "$schema/templatedFields/b", "\"text\"",
+                "schemas.bug.templatedFields.b: must be true or an object with the key value"
+            ),
+            Triple("$schema/templatedFields/b", "{}", "schemas.bug.templatedFields.b.value: is missing"),
+            Triple("$schema/relationToSource", "null", "schemas.bug.relationToSource: must be an object"),
+            Triple("$schema/relationToSource/type", "true", "schemas.bug.relationToSource.type: must be a string or null"),
+            Triple(
+                "$schema/relationToSource/direction", "\"both\"",
+                "schemas.bug.relationToSource.direction: must be one of incoming, outgoing"
+            ),
+            Triple("$schema/characteristics", "\"a\"", "schemas.bug.characteristics: must be an array"),
+            Triple("$schema/characteristics", "[\"a\", 1]", "schemas.bug.characteristics[1]: must be a string"),
+            Triple("$inter", "[]", "interComponentRules[1]: must be an object"),
+            Triple("$inter/name", "1", "interComponentRules[1].name: must be a string"),
+            Triple("$inter/direction", "1", "interComponentRules[1].direction: must be one of forward, backward, both"),
+            Triple("$inter/filterIssue", "true", "interComponentRules[1].filterIssue: must be an object"),
+            Triple("$inter/filterIssue/and", "{}", "interComponentRules[1].filterIssue.and: must be an array"),
+            Triple("$inter/filterIssue/and/0", "[]", "interComponentRules[1].filterIssue.and[0]: must be an object"),
+            Triple(
+                "$inter/filterIssue/and/0/state", "\"s1\"",
+                "interComponentRules[1].filterIssue.and[0].state: must be an array"
+            ),
+            Triple("$inter/filterRelation", """{"not": []}""", "interComponentRules[1].filterRelation.not: must be an object"),
+            Triple("$inter/filterRelationStart/name", "[]", "interComponentRules[1].filterRelationStart.name: must be a string"),
+            Triple(
+                "$inter/filterRelationStart/kind", "\"both\"",
+                "interComponentRules[1].filterRelationStart.kind: must be one of component, interface"
+            ),
+            Triple(
+                "$inter/filterRelationStart/templatedFields/a", "1",
+                "interComponentRules[1].filterRelationStart.templatedFields.a: must be an object"
+            ),
+            Triple(
+                "$inter/filterRelationStart/templatedFields/a/op", "\"like\"",
+                "interComponentRules[1].filterRelationStart.templatedFields.a.op: " +
+                        "must be one of equals, notEquals, in, less, greater, exists"
+            ),
+            Triple(
+                "/intraComponentRules/0/kind", "\"component\"",
+                "intraComponentRules[0].kind: must be one of component-interface, interface-interface"
+            ),
+            Triple(
+                "/intraComponentRules/0/direction", "\"forward\"",
+                "intraComponentRules[0].direction: must be one of component-interface, interface-component, both"
+            ),
+            Triple(
+                "/intraComponentRules/2/direction", "\"component-interface\"",
+                "intraComponentRules[2].direction: must be one of forward, backward, both"
+            ),
+            Triple(
+                "/intraComponentRules/2/filterDependencyName", "null",
+                "intraComponentRules[2].filterDependencyName: must be a string"
+            )
+        )) {
+            assertRefused(pointer, value, message)
+        }
+    }
+
+    @Test
+    fun `a combination of filters has no other keys`() {
+        for (other in listOf(""""or": []""", """"template": []""", """"x": 1""")) {
+            assertRefused(
+                "/interComponentRules/1/filterRelation", """{$other, "and": []}""",
+                "interComponentRules[1].filterRelation: \"and\" must be the only key"
+            )
+        }
+    }
+
+    @Test
+    fun `a rule refers to an existing schema`() {
+        assertRefused(
+            "/interComponentRules/1/schema", "\"gone\"",
+            "interComponentRules[1].schema: there is no schema \"gone\""
+        )
+        assertRefused("/schemas/bug", null, "interComponentRules[1].schema: there is no schema \"bug\"")
+    }
+
+    @Test
+    fun `paths quote and shorten unusual keys`() {
+        assertRefused("/schemas/a.b \"c\"", "1", """schemas["a.b \"c\""]: must be an object""")
+        assertRefused("/schemas/${"k".repeat(1000)}", "1", "schemas[\"${"k".repeat(50)}...\"]: must be an object")
+    }
+
+    @Test
+    fun `the number of rules and schemas is limited`() {
+        val config = full()
+        val schemas = config.path("schemas") as ObjectNode
+        repeat(PropagationConfigValidator.MAX_SCHEMAS - schemas.size()) { schemas.set("s$it", schemas.path("bug")) }
+        val inter = config.path("interComponentRules") as ArrayNode
+        val intra = config.path("intraComponentRules") as ArrayNode
+        repeat(100 - inter.size()) { inter.add(inter.path(0)) }
+        repeat(100 - intra.size()) { intra.add(intra.path(1)) }
+        validator.validate(config)
+        intra.add(intra.path(1))
+        assertRefused(config, ": more than 200 rules")
+        intra.remove(0)
+        schemas.set("one more", schemas.path("bug"))
+        assertRefused(config, " at schemas: more than 100 schemas")
+    }
+
+    @Test
+    fun `the depth of filters is limited`() {
+        fun nested(depth: Int, leaf: String = "{}") =
+            (1..depth).fold(leaf) { filter, i -> if (i % 2 == 0) """{"not": $filter}""" else """{"or": [{}, $filter]}""" }
+
+        fun withFilters(filter: String) = full().also {
+            (it.path("interComponentRules").path(0) as ObjectNode).set("filterRelationStart", json(filter))
+        }
+        validator.validate(withFilters(nested(10)))
+        validator.validate(withFilters(nested(4, """{"component": ${nested(6)}}""")))
+        val path = " at interComponentRules[0].filterRelationStart"
+        val message = "filters are nested more than 10 deep"
+        assertRefused(withFilters(nested(11)), "$path${".or[1].not".repeat(5)}: $message")
+        assertRefused(
+            withFilters(nested(4, """{"component": ${nested(7)}}""")),
+            "$path${".not.or[1]".repeat(2)}.component${".or[1].not".repeat(3)}: $message"
+        )
+    }
+
+    @Test
+    fun `the size is limited in bytes`() {
+        val config = full()
+        val rule = config.path("interComponentRules").path(0) as ObjectNode
+        rule.put("name", "")
+        val free = PropagationConfigValidator.MAX_BYTES - mapper.writeValueAsBytes(config).size
+        rule.put("name", "a".repeat(free))
+        validator.validate(config)
+        rule.put("name", "a".repeat(free + 1))
+        assertRefused(config, ": larger than 256 KiB")
+        rule.put("name", "\u00e4".repeat(free / 2 + 1))
+        assertRefused(config, ": larger than 256 KiB")
+    }
+
+    @Test
+    fun `values of templated fields are free up to the total depth`() {
+        fun withValue(depth: Int) = full().also {
+            (it.at("/schemas/bug/templatedFields/b") as ObjectNode).set("value", json("[".repeat(depth) + "]".repeat(depth)))
+        }
+        // document, schemas, schema, templatedFields and the field are around the value
+        validator.validate(withValue(PropagationConfigValidator.MAX_NESTING - 5))
+        assertRefused(withValue(PropagationConfigValidator.MAX_NESTING - 4), ": nested more than 64 deep")
+    }
+
+    @Test
+    fun `an attack with size or depth costs little`() {
+        assertTimeoutPreemptively(Duration.ofSeconds(5)) {
+            val deep = minimum()
+            var filter = mapper.createObjectNode()
+            repeat(1_000_000) { filter = mapper.createObjectNode().also { outer -> outer.set("not", filter) } }
+            deep.set("schemas", filter)
+            assertRefused(deep, ": nested more than 64 deep")
+
+            // the same array again and again: far more than could ever be walked
+            var wide: JsonNode = mapper.createObjectNode()
+            repeat(20) { wide = mapper.createArrayNode().also { outer -> repeat(1000) { _ -> outer.add(wide) } } }
+            assertRefused(minimum().also { it.set("interComponentRules", wide) }, ": larger than 256 KiB")
+
+            // a long key above many problems must not be copied for each of them
+            val longKey = minimum()
+            val fields = mapper.createObjectNode()
+            repeat(8000) { fields.set("f$it", json("true")) }
+            val schema = (full().at("/schemas/copy") as ObjectNode).also { it.set("templatedFields", fields) }
+            (longKey.path("schemas") as ObjectNode).set("k".repeat(100_000), schema)
+            repeat(50) { validator.validate(longKey) }
+        }
+    }
+
+}
