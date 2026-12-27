@@ -257,7 +257,8 @@ class GraphQLConfiguration {
             }
 
             override fun transformResult(result: Value): Any {
-                return result.asBoolean()
+                // there is no value if the field was requested for another type of node than the one that was found
+                return result.asBoolean(false)
             }
 
         }
@@ -356,7 +357,8 @@ class GraphQLConfiguration {
             }
 
             override fun transformResult(result: Value): Any {
-                return result.asBoolean()
+                // there is no value if the field was requested for another type of node than the one that was found
+                return result.asBoolean(false)
             }
 
         }
