@@ -65,4 +65,19 @@ interface NodeBatchUpdater {
             updatedNodes.first { it::class.isInstance(node) } as T
         }
     }
+
+    /**
+     * Deletes all [deletedNodes] and saves all [updatedNodes] to the database
+     *
+     * @param nodes additional nodes to save, which the saved versions of should be returned
+     * @param nodeRepository the repository to use for saving and deleting
+     * @return the saved versions of [nodes], in the same order
+     */
+    suspend fun <T : Node> saveAll(nodes: List<T>, nodeRepository: NodeRepository): List<T> {
+        nodeRepository.deleteAll(deletedNodes).awaitSingleOrNull()
+        // the saved nodes are returned in the order of the provided nodes
+        val savedNodes = nodeRepository.saveAll(updatedNodes.toList() + nodes).collectList().awaitSingle()
+        @Suppress("UNCHECKED_CAST")
+        return savedNodes.takeLast(nodes.size) as List<T>
+    }
 }
