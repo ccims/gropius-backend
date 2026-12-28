@@ -15,11 +15,11 @@ import java.time.OffsetDateTime
 @GraphQLDescription("Filter for the notifications of the current user, all conditions must match")
 class UserNotificationFilterInput(
     @GraphQLDescription("The state is one of these, by default UNREAD or READ")
-    val states: OptionalInput<List<NotificationState>>,
+    val states: OptionalInput<List<NotificationState>?>,
     @GraphQLDescription("The reason is one of these")
-    val reasons: OptionalInput<List<NotificationReason>>,
+    val reasons: OptionalInput<List<NotificationReason>?>,
     @GraphQLDescription("The kind is one of these")
-    val kinds: OptionalInput<List<NotificationKind>>,
+    val kinds: OptionalInput<List<NotificationKind>?>,
     @GraphQLDescription("The title of the Issue or the name of an IMSProject contains this text, ignoring case")
     val search: OptionalInput<String?>
 )
@@ -59,13 +59,13 @@ class UpdateNotificationSettingInput(
     )
     val level: NotificationLevel?,
     @GraphQLDescription("The topics, required for CUSTOM and only allowed there")
-    val topics: OptionalInput<List<NotificationTopic>>
+    val topics: OptionalInput<List<NotificationTopic>?>
 ) : Input() {
 
     override fun validate() {
         super.validate()
         var chosen = emptyList<NotificationTopic>()
-        topics.ifPresent { chosen = it }
+        topics.ifPresent { chosen = it.orEmpty() }
         require((level == NotificationLevel.CUSTOM) == chosen.isNotEmpty()) {
             "Topics are required for the level CUSTOM and not allowed for others"
         }

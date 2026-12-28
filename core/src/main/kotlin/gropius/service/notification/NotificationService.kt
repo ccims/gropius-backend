@@ -25,12 +25,14 @@ import java.time.ZonedDateTime
  *
  * @param database used for all statements
  * @param readRules used to check READ
+ * @param settingsReader used to read the settings for Components and Projects
  * @param userRepository used to load who caused an event
  */
 @Service
 class NotificationService(
     private val database: NotificationDatabase,
     private val readRules: ReadRules,
+    private val settingsReader: TrackableSettingsReader,
     private val userRepository: UserRepository
 ) {
 
@@ -42,28 +44,29 @@ class NotificationService(
     suspend fun notifications(
         context: GropiusAuthorizationContext, filter: UserNotificationFilterInput?, first: Int, skip: Int
     ): UserNotificationPage {
-        val states = filter?.states?.orElse(DEFAULT_STATES) ?: DEFAULT_STATES
+        val states = filter?.states?.orElse(null) ?: DEFAULT_STATES
         val parameters = arrayOf(
             "states" to states.map { it.name },
-            "reasons" to filter?.reasons?.orElse(emptyList())?.map { it.name }?.takeIf { it.isNotEmpty() },
-            "kinds" to filter?.kinds?.orElse(emptyList())?.map { it.name }?.takeIf { it.isNotEmpty() },
+            "reasons" to filter?.reasons?.orElse(null)?.map { it.name }?.takeIf { it.isNotEmpty() },
+            "kinds" to filter?.kinds?.orElse(null)?.map { it.name }?.takeIf { it.isNotEmpty() },
             "search" to filter?.search?.orElse(null)?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         )
-        val condition = """
-            n.state IN ${'$'}states AND (${'$'}reasons IS NULL OR n.reason IN ${'$'}reasons)
-            AND (${'$'}kinds IS NULL OR n.kind IN ${'$'}kinds)
-        """
         val found = """
-            ${visible(condition)}
-            WITH u, n, i, projects WHERE ${'$'}search IS NULL OR toLower(i.title) CONTAINS ${'$'}search
-                OR any(p IN projects WHERE toLower(p.name) CONTAINS ${'$'}search)
+            MATCH (u:GropiusUser {id: ${'$'}userId}) MATCH (n:$NOTIFICATION {userId: ${'$'}userId})
+            WHERE n.state IN ${'$'}states AND (${'$'}reasons IS NULL OR n.reason IN ${'$'}reasons)
+                AND (${'$'}kinds IS NULL OR n.kind IN ${'$'}kinds)
+                AND (${'$'}search IS NULL OR EXISTS { MATCH (n)-[:$ISSUE]->(i:Issue) WHERE toLower(i.title) CONTAINS ${'$'}search }
+                    OR EXISTS { $PROJECTS WHERE toLower(p.name) CONTAINS ${'$'}search AND $canReadProject })
+                AND $visible
         """
         val total = query(context, "$found RETURN count(n) AS count", *parameters).single()["count"] as Long
         val rows = query(
             context,
             """
             $found
-            WITH u, n, i, projects ORDER BY n.updatedAt DESC, n.id SKIP ${'$'}skip LIMIT ${'$'}first
+            WITH u, n ORDER BY n.updatedAt DESC, n.id SKIP ${'$'}skip LIMIT ${'$'}first
+            OPTIONAL MATCH (n)-[:$ISSUE]->(i:Issue)
+            WITH u, n, i, COLLECT { $PROJECTS WHERE $canReadProject RETURN p } AS projects
             CALL (u, i) {
                 OPTIONAL MATCH (i)<-[:ISSUE]-(t:Trackable) WHERE ${readRules.canReadTrackable("t")}
                 RETURN t ORDER BY t.name, t.id LIMIT 1
@@ -85,6 +88,7 @@ class NotificationService(
         return UserNotificationPage(rows.map { row ->
             val n = map(row["n"])
             val code = n["code"] as String?
+            val projects = (row["projects"] as List<*>).map { toPlace(it)!! }
             UserNotification(
                 id = n["id"] as String,
                 kind = enumValueOf(n["kind"] as String),
@@ -97,16 +101,24 @@ class NotificationService(
                 issue = row["issue"]?.let { toIssue(map(it)) },
                 commentId = n["commentId"] as String?,
                 syncCode = code,
-                imsProjects = (row["projects"] as List<*>).map { toPlace(it)!! },
-                openProblems = (row["open"] as Number).toInt().takeIf { SyncProblem.facts.any { fact -> fact.name == code } },
+                imsProjects = projects,
+                openProblems = (row["open"] as Number).toInt()
+                    .takeIf { projects.isNotEmpty() && SyncProblem.facts.any { fact -> fact.name == code } },
                 resolvedAt = time(n["resolvedAt"])
             )
         }, total.toInt())
     }
 
-    /** Number of unread notifications */
-    suspend fun unreadCount(context: GropiusAuthorizationContext): Int =
-        (query(context, "${visible("n.state = 'UNREAD'")} RETURN count(n) AS count").single()["count"] as Long).toInt()
+    /** Number of unread notifications, not more than [MAX_UNREAD]: it is asked for often, and READ is checked for each */
+    suspend fun unreadCount(context: GropiusAuthorizationContext): Int = (query(
+        context,
+        """
+        MATCH (u:GropiusUser {id: ${'$'}userId}) MATCH (n:$NOTIFICATION {userId: ${'$'}userId})
+        WHERE n.state = 'UNREAD' AND $visible
+        WITH n LIMIT $MAX_UNREAD
+        RETURN count(n) AS count
+        """
+    ).single()["count"] as Long).toInt()
 
     /** Changes the state of notifications of the user */
     suspend fun update(context: GropiusAuthorizationContext, input: UpdateNotificationsInput): Int {
@@ -141,17 +153,20 @@ class NotificationService(
         )
     }
 
+    /** Condition that the user `u` can read the IMSProject `p` */
+    private val canReadProject get() = canRead(NotificationPlaceKind.IMS_PROJECT, "p")
+
     /**
-     * Matches the notifications `n` of the user `u` that match [condition] and that the user can see, with the Issue `i` and
-     * the readable IMSProjects `projects`
+     * Condition that the user `u` can see their notification `n`: they can read what it is about. The owner of the account
+     * the sync uses can also see that the account does not work any more, without the IMSProjects.
      */
-    private fun visible(condition: String): String = """
-        MATCH (u:GropiusUser {id: ${'$'}userId}) MATCH (n:$NOTIFICATION {userId: ${'$'}userId}) WHERE $condition
-        OPTIONAL MATCH (n)-[:$ISSUE]->(i:Issue) WHERE ${canRead(NotificationPlaceKind.ISSUE, "i")}
-        OPTIONAL MATCH (n)-[:$IMS_PROJECT]->(p:IMSProject) WHERE ${canRead(NotificationPlaceKind.IMS_PROJECT, "p")}
-        WITH u, n, i, collect(p) AS projects
-        WHERE (NOT n.onIssue OR i IS NOT NULL) AND (n.code IS NULL OR size(projects) > 0)
-    """
+    private val visible
+        get() = """
+            (NOT n.onIssue OR EXISTS { MATCH (n)-[:$ISSUE]->(i:Issue) WHERE ${canRead(NotificationPlaceKind.ISSUE, "i")} })
+            AND (n.code IS NULL OR EXISTS { $PROJECTS WHERE $canReadProject }
+                OR (n.code = '${SyncProblem.AUTH_FAILED}' AND n.reason = '${NotificationReason.RESPONSIBLE}'
+                    AND EXISTS { $PROJECTS<-[:PROJECT]-(ims:IMS) WHERE ${SyncProblem.ownsAccount("ims", "u")} }))
+        """
 
     // ------------------------------------------------------------------ settings
 
@@ -165,34 +180,39 @@ class NotificationService(
             context,
             """
             MATCH (u:GropiusUser {id: ${'$'}userId}) MATCH (t:Node {id: ${'$'}target}) WHERE ${canReadTarget("t")}
-            OPTIONAL MATCH (u)-[own:$SETTING]->(t)
-            CALL (u, t) {
-                OPTIONAL MATCH (t)<-[:PROJECT]-(ims:IMS)<-[s:$SETTING]-(u) WHERE t:IMSProject
-                RETURN collect({ setting: s {.*}, place: CASE WHEN ${canRead(NotificationPlaceKind.IMS, "ims")} THEN ${place("ims")} END }) AS fromIMS
-            }
-            CALL (u, t) {
-                OPTIONAL MATCH (t)-[:VERSION]->(:ComponentVersion)<-[:COMPONENT]-(p:Project)<-[s:$SETTING]-(u) WHERE t:Component
-                WITH DISTINCT u, p, s
-                RETURN collect({ setting: s {.*}, place: CASE WHEN ${canRead(NotificationPlaceKind.PROJECT, "p")} THEN ${place("p")} END }) AS fromProjects
-            }
-            RETURN own {.*} AS own, ${targetPlace("t")} AS place, fromIMS, fromProjects
+            RETURN head([(u)-[s:$SETTING]->(t) | s {.*}]) AS own, ${targetPlace("t")} AS place, head(COLLECT {
+                MATCH (t)<-[:PROJECT]-(ims:IMS)<-[s:$SETTING]-(u) WHERE t:IMSProject AND ${canRead(NotificationPlaceKind.IMS, "ims")}
+                RETURN s { .*, id: ims.id }
+            }) AS ofIMS
             """, "target" to target
         ).firstOrNull() ?: throw IllegalArgumentException("There are no notifications for $target, or it cannot be read")
         val place = toPlace(row["place"])!!
         val own = row["own"]?.let(::toSetting)
-        val inherited = ((row["fromIMS"] as List<*>) + (row["fromProjects"] as List<*>)).map(::map)
-            .filter { it["setting"] != null }.map { toSetting(it["setting"]) to toPlace(it["place"]) }
-        val used = own ?: when (place.kind) {
-            NotificationPlaceKind.IMS_PROJECT -> inherited.firstOrNull()?.first ?: LevelSetting.DEFAULT
-            else -> NotificationLevels.fromProjects(inherited.map { it.first })
+        val (used, sources) = when {
+            own != null -> own to emptySet()
+            place.kind == NotificationPlaceKind.ISSUE -> {
+                val trackables = settingsReader.ofIssue(target, listOf(context.userId))[context.userId].orEmpty()
+                val used = NotificationLevels.fromTrackables(trackables.map { it.used })
+                used to trackables.filter { it.used.level == used.level }.flatMap { it.sources }.toSet()
+            }
+
+            place.kind == NotificationPlaceKind.COMPONENT ->
+                settingsReader.ofTrackable(target, context.userId)?.let { it.used to it.sources }
+                    ?: (LevelSetting.DEFAULT to emptySet())
+
+            else -> row["ofIMS"]?.let { toSetting(it) to setOf(map(it)["id"] as String) } ?: (LevelSetting.DEFAULT to emptySet())
         }
-        val sources = if (own != null || used == LevelSetting.DEFAULT) {
-            emptyList()
-        } else {
-            inherited.filter { it.first.level == used.level }.mapNotNull { it.second }
-        }
-        return NotificationSetting(place, own?.level, used.level, used.topics.sorted(), sources)
+        return NotificationSetting(place, own?.level, used.level, used.topics.sorted(), places(context, sources))
     }
+
+    private suspend fun places(context: GropiusAuthorizationContext, ids: Set<String>): List<NotificationPlace> =
+        if (ids.isEmpty()) emptyList() else query(
+            context,
+            """
+            MATCH (u:GropiusUser {id: ${'$'}userId}) MATCH (t:Node) WHERE t.id IN ${'$'}ids AND ${canReadTarget("t")}
+            RETURN ${place("t")} AS place ORDER BY toLower(t.name), t.id
+            """, "ids" to ids.toList()
+        ).map { toPlace(it["place"])!! }
 
     /** The own settings of the user, ordered by the name of the node */
     suspend fun settings(
@@ -230,7 +250,7 @@ class NotificationService(
         input.validate()
         val target = input.target.value
         val kind = setting(context, target).target.kind
-        val topics = input.topics.orElse(emptyList()).distinct()
+        val topics = input.topics.orElse(null).orEmpty().distinct()
         require(topics.all { it in topicsOf(kind) }) { "Possible topics are ${topicsOf(kind)}" }
         require(kind != NotificationPlaceKind.ISSUE || input.level in ISSUE_LEVELS) { "Possible levels are IGNORE and ALL" }
         if (input.level == null) {
@@ -328,6 +348,12 @@ class NotificationService(
 
     companion object {
         private const val MAX_PAGE = 100
+
+        /** Highest number of unread notifications that is returned, it means "or more" */
+        const val MAX_UNREAD = 100
+
+        /** The IMSProjects `p` of the notification `n` */
+        private const val PROJECTS = "MATCH (n)-[:$IMS_PROJECT]->(p:IMSProject)"
         private val DEFAULT_STATES = listOf(NotificationState.UNREAD, NotificationState.READ)
         private val ISSUE_LEVELS = setOf(null, NotificationLevel.IGNORE, NotificationLevel.ALL)
     }

@@ -28,7 +28,8 @@ class NotificationDatabase(
             "CREATE INDEX user_notification_code IF NOT EXISTS FOR (n:$NOTIFICATION) ON (n.code)",
             "CREATE CONSTRAINT notification_job_key IF NOT EXISTS FOR (j:$JOB) REQUIRE j.key IS UNIQUE",
             "CREATE CONSTRAINT notification_sync_start_key IF NOT EXISTS FOR (s:$SYNC_START) REQUIRE s.projectId IS UNIQUE",
-            "CREATE INDEX sync_notification_code IF NOT EXISTS FOR (n:${SyncGraph.NOTIFICATION}) ON (n.code)"
+            "CREATE INDEX sync_notification_project_code IF NOT EXISTS FOR (n:${SyncGraph.NOTIFICATION}) ON (n.projectId, n.code)",
+            "CREATE INDEX sync_notification_created IF NOT EXISTS FOR (n:${SyncGraph.NOTIFICATION}) ON (n.createdAt)"
         )
         for (statement in statements) {
             try {

@@ -32,7 +32,7 @@ class NotificationQueries(private val notificationService: NotificationService) 
     ): UserNotificationPage =
         notificationService.notifications(dfe.gropiusAuthorizationContext, filter, first ?: 25, skip ?: 0)
 
-    @GraphQLDescription("Number of unread notifications of the current user")
+    @GraphQLDescription("Number of unread notifications of the current user, at most 100: this means 100 or more")
     suspend fun unreadNotificationCount(dfe: DataFetchingEnvironment): Int =
         notificationService.unreadCount(dfe.gropiusAuthorizationContext)
 

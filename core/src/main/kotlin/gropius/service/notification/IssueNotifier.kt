@@ -5,6 +5,8 @@ import gropius.model.notification.NotificationGraph.SYNC_START
 import gropius.model.notification.NotificationKind
 import gropius.model.notification.NotificationReason
 import gropius.model.notification.NotificationTopic
+import gropius.model.sync.SyncGraph
+import gropius.service.sync.SyncReadService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.reactor.awaitSingleOrNull
 import kotlinx.coroutines.reactor.mono
@@ -15,6 +17,8 @@ import org.springframework.transaction.reactive.TransactionSynchronization
 import org.springframework.transaction.reactive.TransactionSynchronizationManager
 import reactor.core.publisher.Mono
 import java.time.OffsetDateTime
+import java.time.ZonedDateTime
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Something that happened in an Issue
@@ -48,11 +52,21 @@ class IssueEvent(
  *
  * @param database used to find the users
  * @param writer used to write the entries
+ * @param settingsReader used to read what users want to know
+ * @param syncReadService used to parse the status of the sync
  */
 @Component
-class IssueNotifier(private val database: NotificationDatabase, private val writer: NotificationWriter) {
+class IssueNotifier(
+    private val database: NotificationDatabase,
+    private val writer: NotificationWriter,
+    private val settingsReader: TrackableSettingsReader,
+    private val syncReadService: SyncReadService
+) {
 
     private val logger = LoggerFactory.getLogger(IssueNotifier::class.java)
+
+    /** Since when changes from an IMSProject notify, by its id. This never changes. */
+    private val syncStarts = ConcurrentHashMap<String, OffsetDateTime>()
 
     /**
      * Tells users about [events] after the current transaction was committed, in a transaction of its own.
@@ -76,10 +90,10 @@ class IssueNotifier(private val database: NotificationDatabase, private val writ
 
     private suspend fun write(events: List<IssueEvent>) {
         try {
+            val news = events.filter { it.imsProjectId == null || isNews(it, it.imsProjectId) }
+            if (news.isEmpty()) return
             database.transaction {
-                for (event in events) {
-                    if (isRecent(event)) write(event)
-                }
+                for (event in news) write(event)
             }
         } catch (e: CancellationException) {
             throw e
@@ -89,33 +103,59 @@ class IssueNotifier(private val database: NotificationDatabase, private val writ
     }
 
     /**
-     * False for the history a tracker brings: changes from before the IMSProject was synced for the first time, and
-     * changes that are too old to be news
+     * False for the history a tracker brings: changes from before the first import of the IMSProject, and changes that are
+     * too old to be news
      */
-    private suspend fun isRecent(event: IssueEvent): Boolean {
-        if (event.imsProjectId == null) return true
-        val start = database.query(
+    private suspend fun isNews(event: IssueEvent, imsProjectId: String): Boolean {
+        // first, as it also has to be stored by the first import of old Issues
+        val start = syncStarts[imsProjectId] ?: syncStart(imsProjectId).also { syncStarts[imsProjectId] = it }
+        return event.at >= start && event.at >= OffsetDateTime.now().minusDays(MAX_AGE_DAYS)
+    }
+
+    /**
+     * Since when changes from an IMSProject notify. Stored when it is needed for the first time: if the sync already
+     * succeeded, what comes now is new, else the first import is running.
+     */
+    private suspend fun syncStart(imsProjectId: String): OffsetDateTime = database.transaction {
+        val status = database.query(
+            "MATCH (s:${SyncGraph.STATE} {key: ${'$'}key}) RETURN s.value AS value",
+            "key" to "$imsProjectId|${SyncReadService.STATUS_KEY}"
+        ).firstOrNull()?.get("value") as String?
+        // a bit earlier, for changes made while the last cycle was running
+        val lastSuccess = syncReadService.parseStatus(status).lastSuccessAt?.minusHours(1)
+        val at = database.query(
             """
-            MERGE (s:$SYNC_START {projectId: ${'$'}projectId}) ON CREATE SET s.at = datetime()
-            RETURN ${'$'}at >= s.at AS after
-            """, "projectId" to event.imsProjectId, "at" to event.at
-        ).single()
-        return start["after"] as Boolean && event.at >= OffsetDateTime.now().minusDays(MAX_AGE_DAYS)
+            MERGE (s:$SYNC_START {projectId: ${'$'}projectId})
+            ON CREATE SET s.at = coalesce(${'$'}lastSuccess, datetime())
+            RETURN s.at AS at
+            """, "projectId" to imsProjectId, "lastSuccess" to lastSuccess
+        ).single()["at"]
+        (at as? ZonedDateTime)?.toOffsetDateTime() ?: at as OffsetDateTime
     }
 
     private suspend fun write(event: IssueEvent) {
         val actor = gropiusUser(event.actorId)
         val personal = personalReasons(event)
-        val settings = settings(event.issueId)
         val topic = when (event.kind) {
             NotificationKind.NEW_ISSUE -> NotificationTopic.NEW_ISSUES
             NotificationKind.COMMENT -> NotificationTopic.COMMENTS
             NotificationKind.STATE_CHANGE -> NotificationTopic.STATE_CHANGES
             else -> null
         }
-        val recipients = (personal.keys + settings.users - setOfNotNull(actor)).filter { user ->
-            settings.admits(user, topic, user in personal, event.trackableId)
-        }.associateWith { personal[it] ?: NotificationReason.WATCHING }
+        val ofIssue = issueSettings(event.issueId)
+        val ofTrackables = settingsReader.ofIssue(event.issueId, personal.keys + ofIssue.keys)
+        val recipients = ofTrackables.filter { (user, trackables) ->
+            val own = ofIssue[user]
+            val added = event.trackableId
+            val setting = when {
+                user == actor -> null
+                added == null -> own ?: NotificationLevels.fromTrackables(trackables.map { it.used })
+                // who already gets everything or nothing about the Issue does not need to know
+                own != null -> null
+                else -> trackables.firstOrNull { it.trackableId == added }?.used
+            }
+            setting?.admits(topic, user in personal) == true
+        }.keys.associateWith { personal[it] ?: NotificationReason.WATCHING }
         writer.issueEvent(event.issueId, event.kind, recipients, event.actorId, event.commentId)
     }
 
@@ -128,7 +168,8 @@ class IssueNotifier(private val database: NotificationDatabase, private val writ
     private suspend fun personalReasons(event: IssueEvent): Map<String, NotificationReason> {
         val reasons = mutableListOf<Pair<String, NotificationReason>>()
         event.text?.let { text ->
-            val names = Mentions.find(text) - Mentions.find(event.oldText.orEmpty())
+            val fromTracker = event.imsProjectId != null
+            val names = Mentions.find(text, fromTracker) - Mentions.find(event.oldText.orEmpty(), fromTracker)
             reasons += mentioned(names, event.imsProjectId).map { it to NotificationReason.MENTIONED }
         }
         gropiusUser(event.assigneeId)?.let { reasons += it to NotificationReason.ASSIGNED }
@@ -149,7 +190,10 @@ class IssueNotifier(private val database: NotificationDatabase, private val writ
         return reasons.groupBy({ it.first }, { it.second }).mapValues { it.value.min() }
     }
 
-    /** In texts from a tracker the names are the ones of the tracker */
+    /**
+     * In texts from a tracker the names are the ones of the tracker, where upper and lower case are the same. Jira Cloud
+     * has no names, the sync writes the id of the account.
+     */
     private suspend fun mentioned(names: Set<String>, imsProjectId: String?): List<String> = when {
         names.isEmpty() -> emptyList()
         imsProjectId == null -> database.query(
@@ -159,56 +203,19 @@ class IssueNotifier(private val database: NotificationDatabase, private val writ
         else -> database.query(
             """
             MATCH (:IMSProject {id: ${'$'}projectId})<-[:PROJECT]-(:IMS)-[:USER]->(x:IMSUser)-[:GROPIUS_USER]->(u:GropiusUser)
-            WHERE x.username IN ${'$'}names
+            WHERE toLower(x.username) IN ${'$'}names OR 'accountid:' + toLower(x.syncNativeId) IN ${'$'}names
             RETURN DISTINCT u.id AS id
-            """, "names" to names.toList(), "projectId" to imsProjectId
+            """, "names" to names.map { it.lowercase() }, "projectId" to imsProjectId
         )
     }.map { it["id"] as String }
 
-    /** All settings that can count for an Issue */
-    private suspend fun settings(issueId: String): IssueSettings {
-        val rows = database.query(
-            """
-            MATCH (i:Issue {id: ${'$'}id})
-            CALL (i) {
-                MATCH (i)<-[s:$SETTING]-(u:GropiusUser) RETURN 'ISSUE' AS place, i.id AS id, u, s
-                UNION MATCH (i)<-[:ISSUE]-(t:Trackable) OPTIONAL MATCH (t)<-[s:$SETTING]-(u:GropiusUser)
-                RETURN 'TRACKABLE' AS place, t.id AS id, u, s
-                UNION MATCH (i)<-[:ISSUE]-(c:Component)-[:VERSION]->(:ComponentVersion)<-[:COMPONENT]-(:Project)<-[s:$SETTING]-(u:GropiusUser)
-                RETURN 'PROJECT' AS place, c.id AS id, u, s
-            }
-            RETURN place, id, u.id AS user, s.level AS level, s.topics AS topics
-            """, "id" to issueId
-        )
-        val stored = rows.filter { it["user"] != null }.map {
-            StoredSetting(
-                it["place"] as String, it["id"] as String, it["user"] as String,
-                LevelSetting.fromStored(it["level"], it["topics"])
-            )
-        }
-        return IssueSettings(rows.filter { it["place"] == "TRACKABLE" }.map { it["id"] as String }.toSet(), stored)
-    }
-
-    /** A setting of [user], [placeId] is the Component for the setting of a Project that is passed on to it */
-    private class StoredSetting(val place: String, val placeId: String, val user: String, val setting: LevelSetting)
-
-    private class IssueSettings(private val trackables: Set<String>, settings: List<StoredSetting>) {
-        private val byUser = settings.groupBy { it.user }
-
-        /** Everybody with a setting */
-        val users: Set<String> get() = byUser.keys
-
-        fun admits(user: String, topic: NotificationTopic?, personal: Boolean, onlyTrackable: String?): Boolean {
-            val own = byUser[user].orEmpty()
-            val issue = own.firstOrNull { it.place == "ISSUE" }?.setting
-            if (onlyTrackable != null && issue != null) return false
-            val effective = trackables.filter { onlyTrackable == null || it == onlyTrackable }.map { trackable ->
-                own.firstOrNull { it.place == "TRACKABLE" && it.placeId == trackable }?.setting
-                    ?: NotificationLevels.fromProjects(own.filter { it.place == "PROJECT" && it.placeId == trackable }.map { it.setting })
-            }
-            return NotificationLevels.admits(issue, effective, topic, personal)
-        }
-    }
+    /** The settings for the Issue itself, by user */
+    private suspend fun issueSettings(issueId: String): Map<String, LevelSetting> = database.query(
+        """
+        MATCH (:Issue {id: ${'$'}id})<-[s:$SETTING]-(u:GropiusUser)
+        RETURN u.id AS user, s.level AS level, s.topics AS topics
+        """, "id" to issueId
+    ).associate { it["user"] as String to LevelSetting.fromStored(it["level"], it["topics"]) }
 
     companion object {
         /** Older changes from a tracker are no news, for example after a long outage */

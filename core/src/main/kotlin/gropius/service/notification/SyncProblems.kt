@@ -49,10 +49,10 @@ enum class SyncProblem(
     EDITS_DIVERGED(NotificationTopic.SYNC_ISSUES, audience = IssueAudience.PARTICIPANTS),
     NATIVE_DELETED(NotificationTopic.SYNC_ISSUES, audience = IssueAudience.PARTICIPANTS),
 
-    /** No cycle succeeded for some time */
+    /** No cycle of the IMSProject succeeded for some time */
     SYNC_FAILING(NotificationTopic.SYNC_FAILURES, perIMS = true, isFact = false),
 
-    /** There was no cycle for some time: the sync service does not run */
+    /** No IMSProject of this type of IMS had a cycle for some time: the sync service does not run */
     SYNC_STALE(NotificationTopic.SYNC_FAILURES, perIMS = true, isFact = false);
 
     companion object {
@@ -61,5 +61,10 @@ enum class SyncProblem(
 
         /** The problems with a SyncNotification */
         val facts: List<SyncProblem> = entries.filter { it.isFact }
+
+        /** Condition that the sync uses an account of the GropiusUser [user] for the IMS [ims] */
+        fun ownsAccount(ims: String, user: String): String =
+            "EXISTS { MATCH ($ims)-[:USER]->(account:IMSUser)-[:GROPIUS_USER]->($user) " +
+                    "WHERE $ims.`templatedFields.sync-user` = '\"' + account.id + '\"' }"
     }
 }

@@ -62,9 +62,12 @@ class UserNotification(
     val commentId: String?,
     @GraphQLDescription("Code of the sync problem, for SYNC_PROBLEM")
     val syncCode: String?,
-    @GraphQLDescription("The IMSProjects with the sync problem, for SYNC_PROBLEM")
+    @GraphQLDescription(
+        """The IMSProjects with the sync problem, for SYNC_PROBLEM. Empty if the account of the user does not work any more
+        for the sync, but the user cannot read the IMSProjects."""
+    )
     val imsProjects: List<NotificationPlace>,
-    @GraphQLDescription("Number of open problems with this code in the IMSProjects, null if they are not counted")
+    @GraphQLDescription("Number of open problems with this code in imsProjects, null if they are not counted")
     val openProblems: Int?,
     @GraphQLDescription("When the sync problem was solved, null if it still exists")
     val resolvedAt: OffsetDateTime?

@@ -18,9 +18,6 @@ import java.time.OffsetDateTime
 @Component
 class NotificationWriter(private val database: NotificationDatabase, private val readRules: ReadRules) {
 
-    /** When an entry about a problem that is still open becomes unread again */
-    enum class Repeat { NEVER, DAILY, ALWAYS }
-
     /**
      * Something happened in an Issue
      *
@@ -58,49 +55,52 @@ class NotificationWriter(private val database: NotificationDatabase, private val
     }
 
     /**
-     * The sync has a problem
+     * The sync has a problem. An entry the user has read becomes unread again only for something new, and at most once a day.
      *
      * @param imsProjectId the IMSProject with the problem
      * @param issueId the Issue with the problem, null if the entry is about the IMSProject
      * @param code code of the problem
+     * @param since when the newest part of the problem appeared, users who were told about it are not told again
      * @param recipients ids of GropiusUsers and why they are told
      * @param perIMS true for one entry for all IMSProjects of the IMS
-     * @param repeat what happens if the user already has an entry about it
+     * @param atOnce true to tell also those who were already told today
      * @param now the current time
+     * @return true if somebody has to be told later, because they were already told today
      */
     suspend fun syncProblem(
-        imsProjectId: String, issueId: String?, code: String, recipients: Map<String, NotificationReason>, perIMS: Boolean,
-        repeat: Repeat, now: OffsetDateTime
-    ) {
-        if (recipients.isEmpty()) return
-        val again = when (repeat) {
-            Repeat.NEVER -> null
-            Repeat.DAILY -> now.minusDays(1)
-            Repeat.ALWAYS -> now
-        }
+        imsProjectId: String, issueId: String?, code: String, since: OffsetDateTime, recipients: Map<String, NotificationReason>,
+        perIMS: Boolean, atOnce: Boolean, now: OffsetDateTime
+    ): Boolean {
+        if (recipients.isEmpty()) return false
+        // the owner of the account is told in any case, NotificationService hides the name of the IMSProject then
+        val owner = if (code == SyncProblem.AUTH_FAILED.name) SyncProblem.ownsAccount("ims", "u") else "false"
         val issueRead = if (issueId == null) "true" else "i IS NOT NULL AND ${readRules.canRead(NotificationPlaceKind.ISSUE, "i")}"
-        database.query(
+        return database.query(
             """
             UNWIND ${'$'}recipients AS r
             MATCH (p:IMSProject {id: ${'$'}projectId})<-[:PROJECT]-(ims:IMS) MATCH (u:GropiusUser {id: r.userId})
             OPTIONAL MATCH (i:Issue {id: ${'$'}issueId})
             WITH p, ims, u, r, i
-            WHERE ${readRules.canRead(NotificationPlaceKind.IMS_PROJECT, "p")} AND $issueRead
+            WHERE (${readRules.canRead(NotificationPlaceKind.IMS_PROJECT, "p")} OR $owner) AND $issueRead
             WITH p, i, r, r.userId + '|' + ${'$'}code + '|' +
                 CASE WHEN i IS NOT NULL THEN i.id WHEN ${'$'}perIMS THEN ims.id ELSE p.id END AS key ORDER BY r.userId
             MERGE (n:$NOTIFICATION {key: key})
             ON CREATE SET n.id = randomUUID(), n.userId = r.userId, n.code = ${'$'}code, n.kind = 'SYNC_PROBLEM', n.count = 1,
                 n.createdAt = ${'$'}now, n.onIssue = i IS NOT NULL
-            WITH n, p, i, r, n.state IS NULL OR n.resolvedAt IS NOT NULL OR coalesce(n.updatedAt <= ${'$'}again, false) AS tell
+            MERGE (n)-[about:$IMS_PROJECT]->(p)
+            FOREACH (issue IN CASE WHEN i IS NULL THEN [] ELSE [i] END | MERGE (n)-[:$ISSUE]->(issue))
+            WITH n, r, about, coalesce(n.state = 'UNREAD', false) AS unread, n.state IS NULL OR n.resolvedAt IS NOT NULL AS first,
+                about.since IS NULL OR about.since < ${'$'}since AS new
+            WITH n, r, about, unread, new, first OR (new AND NOT unread AND n.updatedAt <= ${'$'}before) AS tell
             FOREACH (_ IN CASE WHEN tell THEN [1] ELSE [] END |
                 SET n.state = 'UNREAD', n.reason = r.reason, n.rank = r.rank, n.updatedAt = ${'$'}now, n.resolvedAt = null)
-            MERGE (n)-[:$IMS_PROJECT]->(p)
-            FOREACH (issue IN CASE WHEN i IS NULL THEN [] ELSE [i] END | MERGE (n)-[:$ISSUE]->(issue))
+            FOREACH (_ IN CASE WHEN tell OR unread THEN [1] ELSE [] END | SET about.since = ${'$'}since)
+            RETURN count(CASE WHEN new AND NOT tell AND NOT unread THEN 1 END) > 0 AS later
             """,
             *readRules.parameters.toList().toTypedArray(),
             "projectId" to imsProjectId, "issueId" to issueId, "code" to code, "perIMS" to perIMS, "now" to now,
-            "again" to again, "recipients" to recipients.toParameter()
-        )
+            "since" to since, "before" to if (atOnce) now else now.minusDays(1), "recipients" to recipients.toParameter()
+        ).single()["later"] as Boolean
     }
 
     private fun Map<String, NotificationReason>.toParameter(): List<Map<String, Any>> =

@@ -55,7 +55,10 @@ import kotlin.test.fail
 )
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = ["graphglue.core.use-neo4j-plugin=true", "gropius.storage.max-image-bytes=1000000"]
+    properties = [
+        "graphglue.core.use-neo4j-plugin=true", "gropius.storage.max-image-bytes=1000000",
+        "gropius.notifications.sync-check-delay=P1D"
+    ]
 )
 @Import(ApiPublicTestBase.Storage::class)
 abstract class ApiPublicTestBase {

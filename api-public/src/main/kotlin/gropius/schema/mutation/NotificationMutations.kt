@@ -25,21 +25,21 @@ import org.springframework.transaction.annotation.Transactional
 class NotificationMutations(private val notificationService: NotificationService) : Mutation {
 
     @GraphQLDescription("Changes the state of notifications of the current user")
-    @AutoPayloadType("Number of unread notifications afterwards", "unreadCount")
+    @AutoPayloadType("Number of unread notifications afterwards, at most 100: this means 100 or more", "unreadCount")
     suspend fun updateNotifications(
         @GraphQLDescription("Defines the notifications and the new state")
         input: UpdateNotificationsInput, dfe: DataFetchingEnvironment
     ): Int = notificationService.update(dfe.gropiusAuthorizationContext, input)
 
     @GraphQLDescription("Marks all notifications of the current user as read")
-    @AutoPayloadType("Number of unread notifications afterwards", "unreadCount")
+    @AutoPayloadType("Number of unread notifications afterwards, at most 100: this means 100 or more", "unreadCount")
     suspend fun markAllNotificationsRead(
         @GraphQLDescription("Defines until when")
         input: MarkAllNotificationsReadInput, dfe: DataFetchingEnvironment
     ): Int = notificationService.markAllRead(dfe.gropiusAuthorizationContext, input)
 
     @GraphQLDescription("Marks all notifications of the current user about an Issue as read")
-    @AutoPayloadType("Number of unread notifications afterwards", "unreadCount")
+    @AutoPayloadType("Number of unread notifications afterwards, at most 100: this means 100 or more", "unreadCount")
     suspend fun markIssueNotificationsRead(
         @GraphQLDescription("Defines the Issue")
         input: MarkIssueNotificationsReadInput, dfe: DataFetchingEnvironment

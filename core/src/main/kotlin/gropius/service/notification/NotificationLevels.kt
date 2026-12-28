@@ -56,12 +56,16 @@ object NotificationLevels {
     }
 
     /**
-     * True if a user is told about something that happened in an Issue
+     * The setting of an Issue without an own one: whatever one of its Trackables lets through counts
      *
-     * @param issue the setting of the Issue, null if there is none
-     * @param trackables the settings of all Trackables of the Issue: one that lets it through is enough
+     * @param trackables the settings of the Trackables
      */
-    fun admits(
-        issue: LevelSetting?, trackables: Collection<LevelSetting>, topic: NotificationTopic?, personal: Boolean
-    ): Boolean = issue?.admits(topic, personal) ?: trackables.any { it.admits(topic, personal) }
+    fun fromTrackables(trackables: Collection<LevelSetting>): LevelSetting {
+        val passedOn = fromProjects(trackables)
+        return if (trackables.isNotEmpty() && trackables.all { it.level == NotificationLevel.IGNORE }) {
+            LevelSetting(NotificationLevel.IGNORE)
+        } else {
+            passedOn
+        }
+    }
 }
