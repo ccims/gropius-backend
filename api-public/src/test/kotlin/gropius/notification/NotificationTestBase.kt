@@ -6,6 +6,9 @@ import gropius.model.template.*
 import gropius.model.template.style.ShapeType
 import gropius.model.user.GropiusUser
 import gropius.model.user.IMSUser
+import gropius.model.user.permission.ComponentPermission
+import gropius.model.user.permission.IMSPermission
+import gropius.model.user.permission.ProjectPermission
 import gropius.service.notification.NotificationJobs
 import gropius.service.notification.SyncProblemNotifier
 import kotlinx.coroutines.reactor.awaitSingle
@@ -37,9 +40,21 @@ abstract class NotificationTestBase : ApiPublicTestBase() {
     /** A user who can only read [projects] */
     fun reader(vararg projects: String): User = createUser().also { user -> projects.forEach { grant(it, user, "READ") } }
 
+    /** Grants [entries] on a Component, Project or IMS, to all users if [user] is null */
+    fun grantOn(node: String, user: User?, vararg entries: String): Unit = runBlocking {
+        val list = entries.toMutableList()
+        val permission = when (val target = nodeRepository.findById(node).awaitSingle()) {
+            is Component -> ComponentPermission("perm", "", list, user == null).also { it.nodesWithPermission() += target }
+            is Project -> ProjectPermission("perm", "", list, user == null).also { it.nodesWithPermission() += target }
+            else -> IMSPermission("perm", "", list, user == null).also { it.nodesWithPermission() += target as IMS }
+        }
+        if (user != null) permission.users() += nodeRepository.findById(user.id).awaitSingle() as GropiusUser
+        nodeRepository.save(permission).awaitSingle()
+    }
+
     /** Takes all permissions */
     fun revoke(user: User) {
-        cypher("MATCH (:GropiusUser {id: ${'$'}id})-[r:PERMISSION]->(:ProjectPermission) DELETE r", "id" to user.id)
+        cypher("MATCH (:GropiusUser {id: ${'$'}id})-[r:PERMISSION]->(:NodePermission) DELETE r", "id" to user.id)
     }
 
     /** A Component with a version that is part of [projects] */

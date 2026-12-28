@@ -302,14 +302,7 @@ class SyncProblemNotificationTest : NotificationTestBase() {
         val repository = createIMSProject(project)
         val (watcher, muted) = reader(project) to manager(project)
         // to set something for the IMS, they need to read it
-        cypher(
-            """
-            MATCH (i:IMS {id: ${'$'}ims}) MATCH (u:GropiusUser) WHERE u.id IN ${'$'}users
-            CREATE (p:IMSPermission:NodePermission:BasePermission:NamedNode:BaseNode:Node
-                {id: randomUUID(), name: 'p', description: '', entries: ['READ'], allUsers: false})
-            CREATE (p)-[:NODE]->(i) CREATE (u)-[:PERMISSION]->(p)
-            """, "ims" to repository.imsId, "users" to listOf(watcher.id, muted.id)
-        )
+        listOf(watcher, muted).forEach { grantOn(repository.imsId, it, "READ") }
         watch(watcher, repository.imsId, "CUSTOM", "SYNC_FAILURES")
         watch(muted, repository.imsId, "IGNORE")
         assertEquals(Triple("CUSTOM", listOf("SYNC_FAILURES"), setOf(repository.imsId)), level(watcher, repository.id))

@@ -74,12 +74,25 @@ class ReadRules(private val nodeDefinitions: NodeDefinitionCollection, private v
         val cypher = Renderer.getRenderer(configuration).render(statement)
         val prefix = "read${type.simpleName}_"
         val rule = cypher.substringAfter(" WHERE ").substringBeforeLast(" RETURN ").replace("$", "$$prefix")
-        check("($RULE_USER)" in rule) { "The rule for ${type.simpleName} does not depend on the user: $rule" }
+        check(isBoundToUser(rule)) { "The rule for ${type.simpleName} does not check the user everywhere: $rule" }
         return rule to statement.catalog.parameters.mapKeys { prefix + it.key }
     }
 
     companion object {
         private const val RULE_NODE = "ruleNode"
         private const val RULE_USER = "ruleUser"
+
+        /** A node without a name, which matches any user */
+        private val unnamedNode = Regex("""\(\s*(:[^)]*)?\)""")
+
+        /**
+         * True if each permission in a rendered rule is checked for the matched user, and no other user appears. A rule
+         * without this would tell users about what they cannot read.
+         */
+        internal fun isBoundToUser(rule: String): Boolean {
+            val permissions = rule.split(".allUsers = true").size - 1
+            val users = rule.split("($RULE_USER)").size - 1
+            return permissions > 0 && permissions == users && unnamedNode !in rule && GropiusUser::class.simpleName!! !in rule
+        }
     }
 }
