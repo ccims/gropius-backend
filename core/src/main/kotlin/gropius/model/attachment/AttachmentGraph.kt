@@ -44,6 +44,12 @@ object AttachmentGraph {
     /** Attachment: since when it is REMOVED */
     const val REMOVED_AT = "removedAt"
 
+    /**
+     * Attachment: id of the user who removed it. It is REMOVED for good then: nothing may bring its content back, although
+     * a tracker may still have it. Without this property it is REMOVED because nothing used it.
+     */
+    const val REMOVED_BY = "removedBy"
+
     /** Attachment: the object of a REMOVED Attachment was deleted */
     const val CONTENT_REMOVED = "contentRemoved"
 

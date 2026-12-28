@@ -13,7 +13,7 @@ enum class AttachmentState {
     @GraphQLDescription("The content could not be fetched from the IMS, see the reason")
     MISSING,
 
-    @GraphQLDescription("The content was removed because no text referred to it any more")
+    @GraphQLDescription("The content was removed: by a person, or because no text referred to it any more")
     REMOVED
 }
 

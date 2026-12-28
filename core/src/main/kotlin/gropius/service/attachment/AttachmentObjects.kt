@@ -1,13 +1,16 @@
 package gropius.service.attachment
 
 import gropius.model.attachment.AttachmentGraph.CLEANUP
+import gropius.model.attachment.AttachmentGraph.CONTENT_REMOVED
 import gropius.model.attachment.AttachmentGraph.DISCARDED
+import gropius.model.attachment.AttachmentGraph.STORING_UNTIL
 import gropius.model.attachment.AttachmentGraph.TOKEN
 import gropius.model.attachment.AttachmentGraph.UNKNOWN_OBJECT
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Component
 import java.nio.ByteBuffer
@@ -15,6 +18,7 @@ import java.security.MessageDigest
 import java.time.Duration
 import java.time.OffsetDateTime
 import java.util.UUID
+import kotlin.time.toKotlinDuration
 
 /**
  * Keeps the clean-up from deleting images with the wrong database: an empty one, one of another installation, one that was
@@ -180,6 +184,21 @@ class AttachmentObjects(
         return true
     }
 
+    /**
+     * Deletes the object of an attachment if that is `REMOVED`. Under the lock, so that it cannot be a new one that was stored
+     * in the meantime. If a request may still write the object, it is deleted now and once more by a later clean-up.
+     */
+    suspend fun deleteRemoved(blobs: BlobStore, id: String, now: OffsetDateTime = OffsetDateTime.now()) = database.transaction {
+        database.lock("Attachment", id)
+        val removed = database.query(
+            """
+            MATCH (a:Attachment {id: ${'$'}id}) WHERE $HAS_REMOVED_CONTENT
+            SET a.$CONTENT_REMOVED = coalesce(a.$STORING_UNTIL < ${'$'}now, true) RETURN a.id
+            """, "id" to id, "now" to now
+        ).isNotEmpty()
+        if (removed) withTimeout(DELETE_TIMEOUT.toKotlinDuration()) { blobs.delete(AttachmentService.key(id)) }
+    }
+
     private suspend fun findUnknown(blobs: BlobStore): Unknown {
         val ids = blobs.list(AttachmentService.KEY_PREFIX).toList().map { it.key.removePrefix(AttachmentService.KEY_PREFIX) }
             .filter(AttachmentReference::isId)
@@ -258,21 +277,25 @@ class AttachmentObjects(
         blobs.put(MARK_KEY, "text/plain", bytes.size.toLong(), flowOf(ByteBuffer.wrap(bytes)))
     }
 
-    private companion object {
+    companion object {
+        /** Condition on `a`: `REMOVED`, but the object may still be there */
+        const val HAS_REMOVED_CONTENT = "a.state = 'REMOVED' AND NOT coalesce(a.$CONTENT_REMOVED, false)"
+        private val DELETE_TIMEOUT = Duration.ofSeconds(30)
+
         /** Not below [AttachmentService.KEY_PREFIX] */
-        const val MARK_KEY = "gropius-installation"
+        private const val MARK_KEY = "gropius-installation"
 
         /** Time to notice that something is wrong, and to restore the right database */
-        val KEEP: Duration = Duration.ofDays(7)
+        private val KEEP: Duration = Duration.ofDays(7)
 
         /** Much longer than any storage needs to complete an upload */
-        val KEEP_DISCARDED: Duration = Duration.ofDays(30)
-        val SEARCH_INTERVAL: Duration = Duration.ofHours(24)
+        private val KEEP_DISCARDED: Duration = Duration.ofDays(30)
+        private val SEARCH_INTERVAL: Duration = Duration.ofHours(24)
 
         /** Longer than any clean-up of another instance needs between reading the two marks */
-        val TOKEN_INTERVAL: Duration = Duration.ofMinutes(30)
-        val UPLOAD_TOKEN_USE: Duration = Duration.ofDays(1)
+        private val TOKEN_INTERVAL: Duration = Duration.ofMinutes(30)
+        private val UPLOAD_TOKEN_USE: Duration = Duration.ofDays(1)
 
-        fun isLarge(unknown: Int, total: Int) = unknown > 20 && unknown * 5L > total
+        private fun isLarge(unknown: Int, total: Int) = unknown > 20 && unknown * 5L > total
     }
 }

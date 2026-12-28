@@ -78,6 +78,15 @@ abstract class ApiPublicTestBase {
         @Volatile
         var onPut: suspend (Boolean) -> Unit = {}
 
+        /** Called before an object is deleted */
+        @Volatile
+        var onDelete: suspend () -> Unit = {}
+
+        override suspend fun delete(key: String) {
+            onDelete()
+            real.delete(key)
+        }
+
         override suspend fun put(key: String, contentType: String, size: Long, content: Flow<ByteBuffer>, token: String?) {
             onPut(false)
             real.put(key, contentType, size, content, token)
@@ -166,11 +175,15 @@ abstract class ApiPublicTestBase {
 
     /** Runs a GraphQL request, fails on errors */
     fun graphql(user: User, query: String, variables: Map<String, Any?> = emptyMap()): JsonNode {
-        val body = objectMapper.writeValueAsString(mapOf("query" to query, "variables" to variables))
-        val response = send("POST", "/graphql", user.token, body.toByteArray(), "Content-Type" to "application/json")
-        val json = objectMapper.readTree(response.body())
+        val json = graphqlRaw(user, query, variables)
         if (json.path("errors").size() > 0) fail("GraphQL errors: $json")
         return json.path("data")
+    }
+
+    /** Runs a GraphQL request, returns the whole answer */
+    fun graphqlRaw(user: User, query: String, variables: Map<String, Any?> = emptyMap()): JsonNode {
+        val body = objectMapper.writeValueAsString(mapOf("query" to query, "variables" to variables))
+        return objectMapper.readTree(send("POST", "/graphql", user.token, body.toByteArray(), "Content-Type" to "application/json").body())
     }
 
     fun send(
