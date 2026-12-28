@@ -38,6 +38,9 @@ import gropius.service.attachment.AttachmentWriter
 import gropius.service.issue.IssueAggregationUpdater
 import gropius.service.issue.IssueService
 import gropius.service.sync.SyncChangeService
+import gropius.model.notification.NotificationKind
+import gropius.service.notification.IssueEvent
+import gropius.service.notification.IssueNotifier
 import gropius.service.template.TemplatedNodeService
 import kotlinx.coroutines.reactor.awaitSingle
 import kotlinx.coroutines.reactor.awaitSingleOrNull
@@ -95,7 +98,8 @@ class SyncIssueService(
     private val snapshots: SyncSnapshotService,
     private val objectMapper: ObjectMapper,
     private val authorizationChecker: AuthorizationChecker,
-    private val attachments: AttachmentOperations
+    private val attachments: AttachmentOperations,
+    private val issueNotifier: IssueNotifier
 ) {
 
     /**
@@ -200,6 +204,13 @@ class SyncIssueService(
                 nativeCreatedAt = at,
                 lastSyncedAt = OffsetDateTime.now(),
                 meta = json(input.meta)
+            )
+        )
+        issueNotifier.notify(
+            listOf(
+                IssueEvent(
+                    issueId, NotificationKind.NEW_ISSUE, author.rawId, at, text = input.body, imsProjectId = projectId
+                )
             )
         )
         val changes = input.changes ?: emptyList()
@@ -398,6 +409,7 @@ class SyncIssueService(
         val updateContext = NodeBatchUpdateContext()
         val result = mutableListOf<SyncIndexedId>()
         val newComments = mutableListOf<Triple<Int, IssueComment, SyncIncomingChangeInput>>()
+        val editedTexts = mutableListOf<EditedText>()
         var bodyAttachments: List<String>? = null
         val commentAttachments = mutableMapOf<String, List<String>>()
         val labelCache = mutableMapOf<String, Label>()
@@ -425,6 +437,7 @@ class SyncIssueService(
                     val newBody = require(change.body, "body")
                     val body = issue.body().value
                     if (newBody != issue.bodyBody && editWins(at, body)) {
+                        editedTexts += EditedText(null, issue.bodyBody, newBody, actor, at)
                         issue.bodyBody = newBody
                         body.bodyLastEditedAt = at
                         body.bodyLastEditedBy().value = actor
@@ -498,6 +511,7 @@ class SyncIssueService(
                     val comment = batch.comment(require(change.commentId, "commentId"))
                     val newBody = require(change.body, "body")
                     if (newBody != comment.body && editWins(at, comment)) {
+                        editedTexts += EditedText(comment.rawId, comment.body, newBody, actor, at)
                         comment.body = newBody
                         comment.bodyLastEditedAt = at
                         comment.bodyLastEditedBy().value = actor
@@ -590,6 +604,8 @@ class SyncIssueService(
             )
             result += SyncIndexedId(index, commentId)
         }
+        val commentIds = newComments.map { (index, comment, _) -> comment to result.first { it.index == index }.id }
+        notifyUsers(batch, saved.rawId!!, commentIds, editedTexts, oldState)
         val assignments = batch.assignmentResults + storeKeys(
             saved.rawId!!, ctx, batch.newAssignments, Issue.TIMELINE, "Assignment"
         )
@@ -600,6 +616,49 @@ class SyncIssueService(
             result.sortedBy { it.index }, assignments.sortedBy { it.index }, relations.sortedBy { it.index },
             bodyAttachments, commentAttachments
         )
+    }
+
+    /** An edit of the body of the issue ([commentId] null) or of a comment */
+    private class EditedText(
+        val commentId: String?, val old: String, val new: String, val actor: User, val at: OffsetDateTime
+    )
+
+    /**
+     * Tells users about the changes of a batch. Old changes are left out by the [IssueNotifier].
+     *
+     * @param commentIds the new comments with their ids
+     * @param oldState the state before the batch: items that did not change it, because there is a newer one, are no news
+     */
+    private suspend fun notifyUsers(
+        batch: Batch, issueId: String, commentIds: List<Pair<IssueComment, String>>, editedTexts: List<EditedText>,
+        oldState: IssueState
+    ) {
+        val stateChanged = !same(batch.issue.state().value, oldState)
+        val lastState = batch.newItems.filterIsInstance<StateChangedEvent>().maxByOrNull { it.createdAt }
+        suspend fun event(
+            item: TimelineItem, kind: NotificationKind, commentId: String? = null, assignee: User? = null,
+            text: String? = null, trackable: Trackable? = null
+        ) = IssueEvent(
+            issueId, kind, item.createdBy().value.rawId, item.createdAt, commentId, assignee?.rawId, text,
+            trackableId = trackable?.rawId, imsProjectId = batch.ctx.projectId
+        )
+        val events = batch.newItems.mapNotNull { item ->
+            when (item) {
+                is IssueComment -> event(
+                    item, NotificationKind.COMMENT, commentIds.first { it.first === item }.second, text = item.body
+                )
+                is StateChangedEvent -> if (stateChanged && item === lastState) event(item, NotificationKind.STATE_CHANGE) else null
+                is Assignment -> event(item, NotificationKind.ASSIGNMENT, assignee = item.user().value)
+                is AddedToTrackableEvent -> event(item, NotificationKind.NEW_ISSUE, trackable = item.addedToTrackable().value)
+                else -> null
+            }
+        }
+        issueNotifier.notify(events + editedTexts.map {
+            IssueEvent(
+                issueId, NotificationKind.MENTION, it.actor.rawId, it.at, it.commentId, text = it.new, oldText = it.old,
+                imsProjectId = batch.ctx.projectId
+            )
+        })
     }
 
     /**
