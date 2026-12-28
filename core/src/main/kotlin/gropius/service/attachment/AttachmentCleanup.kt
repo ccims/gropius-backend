@@ -5,22 +5,21 @@ import gropius.model.attachment.AttachmentGraph.CONTENT_REMOVED
 import gropius.model.attachment.AttachmentGraph.EVER_REFERENCED
 import gropius.model.attachment.AttachmentGraph.REFERENCE
 import gropius.model.attachment.AttachmentGraph.REMOVED_AT
+import gropius.model.attachment.AttachmentGraph.REMOVED_BY
 import gropius.model.attachment.AttachmentGraph.RETRY_AT
 import gropius.model.attachment.AttachmentGraph.STORING_UNTIL
 import gropius.model.attachment.AttachmentGraph.SYNC_LINK
 import gropius.model.attachment.AttachmentGraph.SYNC_LINK_ATTACHMENT
 import gropius.model.issue.Issue
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.withTimeout
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.stereotype.Component
 import java.time.Duration
 import java.time.OffsetDateTime
-import kotlin.time.toKotlinDuration
 
 /**
- * Removes attachments that no text refers to.
+ * Removes attachments that no text refers to, and finishes what [AttachmentService.remove] could not delete.
  *
  * Safe while texts are saved and while other instances do the same: candidates are found without a lock, but every change
  * is a transaction of its own that locks one attachment (and before it the issue, as [AttachmentService.bind] does) and
@@ -46,13 +45,15 @@ class AttachmentCleanup(
      */
     suspend fun run(now: OffsetDateTime = OffsetDateTime.now()) {
         val blobs = blobs ?: return
+        // somebody wants exactly these to be gone, whatever else is wrong with the storage
+        deleteObjects(blobs, now, "a.$REMOVED_BY IS NOT NULL")
         if (!objects.belongToDatabase(blobs, now) || !objects.checkUnknown(blobs, now)) return
         deleteLinksOfDeletedProjects()
         markBindings(now)
         markAttachments(now)
         removeBindings(now)
         removeAttachments(now)
-        deleteObjects(blobs)
+        deleteObjects(blobs, now, "true")
         deleteNodes(now)
     }
 
@@ -197,17 +198,9 @@ class AttachmentCleanup(
     }
 
     /** The objects of `REMOVED` attachments. Repeated in the next run if it fails. */
-    private suspend fun deleteObjects(blobs: BlobStore) {
-        val removed = "a.state = 'REMOVED' AND NOT coalesce(a.$CONTENT_REMOVED, false)"
-        each(database.query("MATCH (a:Attachment) WHERE $removed RETURN a.id AS id")) {
-            val id = it["id"] as String
-            database.transaction {
-                database.lock("Attachment", id)
-                val query = "MATCH (a:Attachment {id: ${'$'}id}) WHERE $removed SET a.$CONTENT_REMOVED = true RETURN a.id"
-                if (database.query(query, "id" to id).isNotEmpty()) {
-                    withTimeout(DELETE_TIMEOUT.toKotlinDuration()) { blobs.delete(AttachmentService.key(id)) }
-                }
-            }
+    private suspend fun deleteObjects(blobs: BlobStore, now: OffsetDateTime, condition: String) {
+        each(database.query("MATCH (a:Attachment) WHERE ${AttachmentObjects.HAS_REMOVED_CONTENT} AND $condition RETURN a.id AS id")) {
+            objects.deleteRemoved(blobs, it["id"] as String, now)
         }
     }
 
@@ -253,7 +246,6 @@ class AttachmentCleanup(
         /** Covers undo, merges and held changes of the sync */
         val KEEP_UNREFERENCED: Duration = Duration.ofDays(30)
         val KEEP_REMOVED: Duration = Duration.ofHours(1)
-        private val DELETE_TIMEOUT = Duration.ofSeconds(30)
 
         private fun used(issue: String) = "EXISTS { MATCH ($issue)-[:${Issue.BODY}|${Issue.ISSUE_COMMENT}]->(t)" +
                 "-[:$REFERENCE {allowed: true}]->(a) WHERE NOT coalesce(t.isCommentDeleted, false) }"

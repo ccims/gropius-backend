@@ -9,6 +9,8 @@ import gropius.model.attachment.AttachmentGraph.DISCARDED
 import gropius.model.attachment.AttachmentGraph.EVER_REFERENCED
 import gropius.model.attachment.AttachmentGraph.LOCK
 import gropius.model.attachment.AttachmentGraph.REFERENCE
+import gropius.model.attachment.AttachmentGraph.REMOVED_AT
+import gropius.model.attachment.AttachmentGraph.REMOVED_BY
 import gropius.model.attachment.AttachmentGraph.RESERVED_SIZE
 import gropius.model.attachment.AttachmentGraph.RETRY_AT
 import gropius.model.attachment.AttachmentGraph.STORED_AT
@@ -16,11 +18,14 @@ import gropius.model.attachment.AttachmentGraph.STORING_UNTIL
 import gropius.model.attachment.AttachmentGraph.SYNC_LINK
 import gropius.model.attachment.AttachmentGraph.SYNC_LINK_ATTACHMENT
 import gropius.model.attachment.AttachmentReason
+import gropius.model.attachment.AttachmentRemoval
 import gropius.model.attachment.AttachmentState
 import gropius.model.issue.Issue
 import gropius.model.user.GropiusUser
 import gropius.model.user.permission.NodePermission
+import gropius.model.user.permission.TrackablePermission
 import gropius.repository.attachment.AttachmentRepository
+import gropius.repository.issue.IssueRepository
 import gropius.repository.user.GropiusUserRepository
 import gropius.service.common.NodeService
 import io.github.graphglue.authorization.Permission
@@ -51,6 +56,7 @@ import kotlin.time.toKotlinDuration
  *
  * @param repository used to create and load [Attachment]s
  * @param userRepository used to set the uploader
+ * @param issueRepository used to check permissions on the issues of an attachment
  * @param database used for all later changes
  * @param objects used to get the token that is stored with the content
  * @param blobStore the storage, if one is configured
@@ -61,6 +67,7 @@ import kotlin.time.toKotlinDuration
 class AttachmentService(
     repository: AttachmentRepository,
     private val userRepository: GropiusUserRepository,
+    private val issueRepository: IssueRepository,
     private val database: AttachmentDatabase,
     private val objects: AttachmentObjects,
     blobStore: ObjectProvider<BlobStore>,
@@ -187,7 +194,8 @@ class AttachmentService(
                 SET a.state = 'MISSING', a.reason = 'UNAVAILABLE', a.$RETRY_AT = ${'$'}now
                 """, "id" to id, "now" to OffsetDateTime.now()
             )
-            find(id)?.toData()?.takeIf { it.state == AttachmentState.MISSING }
+            // or somebody has just removed it
+            find(id)?.toData()?.takeIf { it.state != AttachmentState.STORED }
         }
     }
 
@@ -306,8 +314,11 @@ class AttachmentService(
             // found again by a reader in the meantime
             if (state == AttachmentState.STORED && attachment.sha256 == file.sha256) return@transaction attachment.toData()
             if (state == AttachmentState.REMOVED) {
-                // the clean-up was faster; it has to delete the new object, too
-                database.query("MATCH (a:Attachment {id: ${'$'}id}) SET a.$CONTENT_REMOVED = false", "id" to id)
+                // removed in the meantime; the new object has to be deleted, too
+                database.query(
+                    "MATCH (a:Attachment {id: ${'$'}id}) SET a.$CONTENT_REMOVED = false REMOVE a.$STORING_UNTIL, a.$RESERVED_SIZE",
+                    "id" to id
+                )
             }
             if (state != AttachmentState.PENDING && state != AttachmentState.MISSING) return@transaction null
             database.query(
@@ -323,8 +334,72 @@ class AttachmentService(
             find(id)!!.toData()
         }
         if (stored != null) return stored
-        if (find(id) == null) attempt("delete object of $id") { blobs?.delete(key(id)) }
+        if (find(id) == null) attempt("delete object of $id") { blobs?.delete(key(id)) } else deleteRemovedContent(id)
         throw notFound()
+    }
+
+    /**
+     * Removes an image for good, for everybody and wherever it is used. The texts are not changed; the image is shown as
+     * removed in them. Nobody can read it any more as soon as the transaction ends, even if the storage does not answer.
+     *
+     * Allowed for the uploader, and for whoever may delete the comments of others in every issue the image belongs to: an
+     * image can be put into another issue by everyone who can read it, so one issue proves nothing. That there are issues the
+     * user cannot see is not told.
+     *
+     * Must not be called in a transaction.
+     *
+     * @throws AttachmentException [AttachmentError.NOT_FOUND] if it does not exist or may not be read
+     */
+    suspend fun remove(user: GropiusAuthorizationContext, id: String): Attachment {
+        database.transaction {
+            val attachment = lockAndFind(id)
+            if (attachment == null || !mayRead(attachment, user)) throw notFound()
+            require(mayRemove(attachment, user)) { "User does not have permission to remove the image" }
+            database.query(
+                """
+                MATCH (a:Attachment {id: ${'$'}id}) WHERE a.$REMOVED_BY IS NULL
+                SET a.state = 'REMOVED', a.$REMOVED_BY = ${'$'}user, a.$REMOVED_AT = ${'$'}now, a.$CONTENT_REMOVED = false
+                REMOVE a.reason, a.$RETRY_AT, a.sourceUrl
+                """, "id" to id, "user" to user.userId, "now" to OffsetDateTime.now()
+            )
+        }
+        logger.info("Attachment {} was removed by user {}", id, user.userId)
+        withContext(NonCancellable) { deleteRemovedContent(id) }
+        return find(id) ?: throw notFound()
+    }
+
+    /** What to know before [remove], `null` if [user] may not do it; [user] `null` = may do everything */
+    suspend fun removal(id: String, user: GropiusAuthorizationContext?): AttachmentRemoval? {
+        val attachment = find(id)
+        if (attachment == null || attachment.state == AttachmentState.REMOVED) return null
+        if (user != null && !mayRemove(attachment, user)) return null
+        val isOnTracker = attachment.sourceUrl != null || database.query(
+            """
+            MATCH (l:$SYNC_LINK)-[:$SYNC_LINK_ATTACHMENT]->(:Attachment {id: ${'$'}id}) WHERE NOT l.owned OR l.state <> 'FAILED'
+            RETURN l.projectId LIMIT 1
+            """, "id" to id
+        ).isNotEmpty()
+        return AttachmentRemoval(isOnTracker)
+    }
+
+    private suspend fun mayRemove(attachment: Attachment, user: GropiusAuthorizationContext): Boolean {
+        if (!user.checkPermission) return true
+        val use = database.query(
+            """
+            MATCH (a:Attachment {id: ${'$'}id})
+            RETURN EXISTS { (a)-[:${Attachment.UPLOADED_BY}]->(:GropiusUser {id: ${'$'}user}) } AS isUploader,
+                COLLECT { MATCH (i:Issue)-[:${Issue.ATTACHMENT}]->(a) RETURN DISTINCT i.id } AS issues
+            """, "id" to attachment.rawId!!, "user" to user.userId
+        ).single()
+        if (use["isUploader"] == true) return true
+        val issues = (use["issues"] as List<*>).map { it as String }
+        val permission = Permission(TrackablePermission.MODERATOR, user)
+        return issues.isNotEmpty() && issueRepository.findAllById(issues).collectList().awaitSingle().all { evaluatePermission(it, permission) }
+    }
+
+    /** What cannot be deleted now is deleted by the clean-up */
+    private suspend fun deleteRemovedContent(id: String) = attempt("delete the content of the removed attachment $id") {
+        withTimeoutOrNull(DISCARD_TIMEOUT.toKotlinDuration()) { objects.deleteRemoved(requireBlobs(), id) } ?: throw storageUnavailable()
     }
 
     /**
@@ -428,7 +503,8 @@ class AttachmentService(
 
     /**
      * References in the current text of a comment or body whose image was removed, does not exist, or may not be read by
-     * [user]; which of these is not told. What was not fetched from a tracker yet is not among them.
+     * [user]; which of these is not told. What was not fetched from a tracker yet is not among them, and neither is what a
+     * person removed: the text says so in its place, and its author can do nothing about it.
      *
      * @param user `null` = may read everything
      */
@@ -441,8 +517,11 @@ class AttachmentService(
         ).firstOrNull()?.get("text") as String? ?: return emptyList()
         val ids = AttachmentReference.findIn(text)
         if (ids.isEmpty()) return emptyList()
+        val gone = database.query(
+            "MATCH (a:Attachment {state: 'REMOVED'}) WHERE a.id IN ${'$'}ids AND a.$REMOVED_BY IS NULL RETURN a.id AS id", "ids" to ids.toList()
+        ).map { it["id"] }.toSet()
         val available = repository.findAllById(ids).collectList().awaitSingle()
-            .filter { it.state != AttachmentState.REMOVED && (user == null || mayRead(it, user)) }.map { it.rawId!! }
+            .filter { it.rawId !in gone && (user == null || mayRead(it, user)) }.map { it.rawId!! }
         return (ids - available.toSet()).toList()
     }
 
@@ -507,7 +586,7 @@ class AttachmentService(
             UNWIND ${'$'}ids AS id
             MATCH (a:Attachment {id: id})
             SET a.$LOCK = true REMOVE a.$LOCK
-            WITH i, t, a, a.state = 'REMOVED' AND $CAN_BE_FETCHED_AGAIN AS fetchAgain
+            WITH i, t, a, a.state = 'REMOVED' AND a.$REMOVED_BY IS NULL AND $CAN_BE_FETCHED_AGAIN AS fetchAgain
             SET a.$EVER_REFERENCED = true, a.state = CASE WHEN fetchAgain THEN 'PENDING' ELSE a.state END
             REMOVE a.unreferencedSince
             MERGE (i)-[b:${Issue.ATTACHMENT}]->(a) REMOVE b.unreferencedSince
@@ -524,10 +603,13 @@ class AttachmentService(
      */
     private class SyncUse(val projects: List<Any?>, val bound: Boolean)
 
-    /** Those of [ids] that exist, without the removed ones that are about to be deleted */
+    /**
+     * Those of [ids] that exist, without the unused ones that are about to be deleted. What a person removed can still be
+     * referred to, and is shown as removed.
+     */
     private suspend fun usable(issueId: String, ids: Set<String>): List<Pair<String, SyncUse>> = database.query(
         """
-        MATCH (a:Attachment) WHERE a.id IN ${'$'}ids AND (a.state <> 'REMOVED' OR $CAN_BE_FETCHED_AGAIN)
+        MATCH (a:Attachment) WHERE a.id IN ${'$'}ids AND (a.state <> 'REMOVED' OR a.$REMOVED_BY IS NOT NULL OR $CAN_BE_FETCHED_AGAIN)
         RETURN a.id AS id, EXISTS { (:Issue {id: ${'$'}issue})-[:${Issue.ATTACHMENT}]->(a) } AS bound,
             COLLECT {
                 MATCH (l:$SYNC_LINK {state: 'ACTIVE'})-[:$SYNC_LINK_ATTACHMENT]->(a) RETURN l.projectId
@@ -598,7 +680,7 @@ class AttachmentService(
 
         private val SOURCE_URL = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
 
-        /** Condition on `a`: a tracker still has the content, so a removed attachment can come back */
+        /** Condition on `a`: a tracker still has the content, so an attachment that is lost or was not used can come back */
         private const val CAN_BE_FETCHED_AGAIN =
             "EXISTS { MATCH (l:$SYNC_LINK)-[:$SYNC_LINK_ATTACHMENT]->(a) WHERE NOT coalesce(l.owned, false) }"
 

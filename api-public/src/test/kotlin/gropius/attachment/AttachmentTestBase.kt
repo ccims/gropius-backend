@@ -55,6 +55,7 @@ abstract class AttachmentTestBase : ApiPublicTestBase() {
     @AfterTest
     fun resetStorage() {
         blobs.onPut = {}
+        blobs.onDelete = {}
     }
 
     /** An uploaded image */

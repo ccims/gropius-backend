@@ -597,6 +597,55 @@ class AttachmentSyncTest : AttachmentSyncTestBase() {
     }
 
     @Test
+    fun `an image that a person removed stays removed for the sync`() {
+        val a = tracker("scopedims", SCOPED_TOKEN)
+        val b = trackerFor(a, "otherims", OTHER_TOKEN)
+        val user = a.fixture.admin
+        fun remove(id: String) = runBlocking { attachmentService.remove(user, id) }
+        val key = UUID.randomUUID().toString()
+        val id = a.register(file(key)).single().id
+        val issue = a.import(image(id))
+        val bytes = png().also { a.put(id, it) }
+        b.upsert(id, issue, "ACTIVE", ref(key))
+        val waiting = a.registerNew().also { a.apply(issue, a.comment(image(it))) }
+        assertEquals(listOf(waiting), a.wanted())
+        listOf(id, waiting).forEach(::remove)
+        assertNull(runBlocking { gropiusBlob(id) })
+
+        fun assertStaysRemoved() {
+            assertEquals(emptyList<Any>(), a.wanted() + b.wanted())
+            for (image in listOf(id, waiting)) {
+                assertEquals(listOf(404, 409), listOf(a.put(image, bytes), a.get(image)).map { it.statusCode() })
+                assertEquals("REMOVED", a.missing(image, "UNAVAILABLE", OffsetDateTime.now()).text("state"))
+                assertEquals(409, status(user, image))
+            }
+        }
+        assertStaysRemoved()
+        // the links stay, so the address on both trackers is still this image, without the address of the original
+        assertEquals(id, a.register(file(key)).single().id)
+        for (link in listOf(a, b).map { it.links(keys = listOf(key)).single() } + b.links(ids = listOf(id), issue = issue)) {
+            assertEquals(listOf("REMOVED", null), listOf("state", "sourceUrl").map { link.path("attachment").text(it) })
+            assertEquals("ACTIVE", link.text("state"))
+        }
+        // the texts are written again, in the same and in another issue, also long after the clean-up
+        a.apply(issue, a.change("body", "2021-01-01T00:00:00Z", "body" to "again ${image(id)}"))
+        val second = a.import(image(id))
+        assertStaysRemoved()
+        a.apply(issue, a.change("body", "2022-01-01T00:00:00Z", "body" to "without"))
+        a.apply(second, a.change("body", "2022-01-01T00:00:00Z", "body" to "without"))
+        for (days in listOf(0L, 31, 400)) runBlocking { cleanup.run(OffsetDateTime.now().plusDays(days)) }
+        assertEquals(emptySet(), issuesOf(id))
+        a.apply(issue, a.change("body", "2023-01-01T00:00:00Z", "body" to image(id)))
+        assertEquals(setOf<Any?>(issue), issuesOf(id))
+        assertStaysRemoved()
+
+        // an upload that was not sent to the tracker yet: its state says that there is nothing to send
+        val own = upload(user).also { write(user, issue, image(it)) }
+        remove(own)
+        assertEquals("REMOVED", b.upsert(own, issue, "UPLOADING").path("attachment").text("state"))
+    }
+
+    @Test
     fun `the links of a deleted IMSProject go`() {
         val a = tracker("scopedims", SCOPED_TOKEN)
         val b = trackerFor(a, "otherims", OTHER_TOKEN)
