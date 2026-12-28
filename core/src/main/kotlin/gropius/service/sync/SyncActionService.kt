@@ -53,7 +53,8 @@ class SyncActionService(
 
     /**
      * Requests an action (state PENDING). Requires MANAGE_IMS on the Trackable of the IMSProject; an issue must be on
-     * the primary or a scope Trackable of the IMSProject, or linked to it, and readable by the user.
+     * the primary or a scope Trackable of the IMSProject, or linked to it, and readable by the user. Without an issue the
+     * action is about the whole IMSProject, whose issues the user may not all be able to read: it returns none of them.
      *
      * @param authorizationContext the user
      * @param input the action

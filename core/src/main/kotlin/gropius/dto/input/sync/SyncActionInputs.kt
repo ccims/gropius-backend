@@ -16,7 +16,8 @@ class RequestSyncActionInput(
     val kind: String,
     @GraphQLDescription(
         """The id of the Issue the action is about, if any. Must be on the Trackable or a sync scope Trackable of the
-        IMSProject, or linked to the IMSProject."""
+        IMSProject, or linked to the IMSProject. RESYNC without an issue compares every linked issue of the IMSProject; it
+        stays PENDING until the last one is done and can be cancelled until then."""
     )
     val issue: ID?,
     @GraphQLDescription("Kind-specific arguments: a JSON object (null = {}), at most 16384 bytes serialized")
