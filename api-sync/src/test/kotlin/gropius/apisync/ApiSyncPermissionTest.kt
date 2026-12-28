@@ -537,6 +537,13 @@ class ApiSyncPermissionTest : ApiSyncTestBase() {
         assertRefused("manage sync actions") { cancel(reader, action.id) }
         assertEquals("CANCELLED", cancel(manager, action.id).state.name)
         assertRefused("not PENDING") { cancel(manager, action.id) }
+
+        // about the whole project
+        assertRefused("manage sync actions") { request(reader, "RESYNC", null) }
+        val all = request(manager, "RESYNC", null)
+        assertNull(all.issueId)
+        assertRefused("manage sync actions") { cancel(reader, all.id) }
+        assertEquals("CANCELLED", cancel(manager, all.id).state.name)
     }
 
     @Test
