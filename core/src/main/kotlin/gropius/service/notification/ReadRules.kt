@@ -7,6 +7,7 @@ import gropius.model.architecture.IMSProject
 import gropius.model.architecture.Project
 import gropius.model.issue.Issue
 import gropius.model.notification.NotificationPlaceKind
+import gropius.model.user.GropiusUser
 import gropius.model.user.permission.NodePermission
 import io.github.graphglue.authorization.Permission
 import io.github.graphglue.definition.NodeDefinitionCollection
@@ -59,18 +60,21 @@ class ReadRules(private val nodeDefinitions: NodeDefinitionCollection, private v
 
     /** Renders the condition and gives its parameters names of their own */
     private fun generate(type: KClass<out io.github.graphglue.model.Node>): Pair<String, Map<String, Any?>> {
+        val user = Cypher.node(GropiusUser::class.simpleName!!).named(RULE_USER)
         val context = object : GropiusAuthorizationContextBase(true) {
-            override val userNode: Node get() = Cypher.anyNode(RULE_USER)
+            override val userNode: Node get() = user
         }
         val definition = nodeDefinitions.getNodeDefinition(type)
         val node = definition.node().named(RULE_NODE)
         val condition = nodeDefinitions.generateAuthorizationCondition(
             definition, Permission(NodePermission.READ, context)
         ).generateCondition(node)
-        val statement = Cypher.match(node).where(condition).returning(Cypher.literalTrue()).build()
+        // the user has to be matched before, else its name is left out in the condition
+        val statement = Cypher.match(user, node).where(condition).returning(Cypher.literalTrue()).build()
         val cypher = Renderer.getRenderer(configuration).render(statement)
         val prefix = "read${type.simpleName}_"
         val rule = cypher.substringAfter(" WHERE ").substringBeforeLast(" RETURN ").replace("$", "$$prefix")
+        check("($RULE_USER)" in rule) { "The rule for ${type.simpleName} does not depend on the user: $rule" }
         return rule to statement.catalog.parameters.mapKeys { prefix + it.key }
     }
 
