@@ -224,6 +224,53 @@ class NotificationSyncTest : ApiSyncTestBase() {
         )
     }
 
+    /** The sync reports that the last cycle of the IMSProject succeeded */
+    private fun succeeded(fixture: Fixture, at: OffsetDateTime) {
+        cypher(
+            "MERGE (s:SyncState {key: ${'$'}id + '|status'}) SET s.projectId = ${'$'}id, s.name = 'status', s.value = ${'$'}value RETURN s",
+            "id" to fixture.imsProjectId, "value" to """{"lastCycleAt":"$at","lastSuccessAt":"$at","consecutiveFailures":0}"""
+        )
+    }
+
+    @Test
+    fun `the first issue of an empty project notifies`() {
+        val fixture = createFixture()
+        val watcher = watcher(fixture)
+        succeeded(fixture, now().minusMinutes(2))
+        val alice = ensureUser(fixture, "1", "alice")
+        val issue = importIssue(fixture, "e1", alice, createdAt = now().minusSeconds(30).toString()).issueId()
+        assertEntry(issue, watcher, "NEW_ISSUE", "WATCHING")
+    }
+
+    @Test
+    fun `the first change after an update to a version with notifications notifies`() {
+        val quiet = createFixture()
+        val quietWatcher = watcher(quiet)
+        succeeded(quiet, now().minusMinutes(1))
+        assertNull(syncStart(quiet))
+        val bob = ensureUser(quiet, "2", "bob")
+        val old = importIssue(quiet, "q2", bob).issueId()
+        assertEquals(emptyList(), entries(old))
+        val comment = applyChanges(old, quiet, commentAdded(now().toString(), bob, "q2-c1")).getValue(0)
+        assertEntry(old, quietWatcher, "COMMENT", "WATCHING", commentId = comment)
+    }
+
+    @Test
+    fun `mentions of Jira, and names in other case`() {
+        val fixture = createFixture()
+        val (byName, byId) = reader(fixture, "name") to reader(fixture, "id")
+        val alice = ensureUser(fixture, "1", "alice")
+        link(ensureUser(fixture, "2", "OctoCat"), byName)
+        link(ensureUser(fixture, "5B10-aB", "Somebody"), byId)
+        val issue = importIssue(fixture, "j1", alice).issueId()
+        applyChanges(issue, fixture, commentAdded(now().toString(), alice, "j1-c1", "Hi [~octocat] and [~accountid:5b10-ab]"))
+        assertEntry(issue, byName, "COMMENT", "MENTIONED", commentId = entries(issue).first().commentId)
+        assertEntry(issue, byId, "COMMENT", "MENTIONED", commentId = entries(issue).first().commentId)
+        val other = importIssue(fixture, "j2", alice).issueId()
+        applyChanges(other, fixture, commentAdded(now().toString(), alice, "j2-c1", "Hi @OCTOCAT"))
+        assertEquals(listOf(byName.userId), entries(other).map { it.userId })
+    }
+
     @Test
     fun `changes older than 7 days are silent`() {
         val fixture = createFixture()
