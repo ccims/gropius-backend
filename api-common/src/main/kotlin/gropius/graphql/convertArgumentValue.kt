@@ -66,6 +66,7 @@ internal fun convertArgumentValue(
     argumentName: String, type: KType, param: KAnnotatedElement, argumentMap: Map<String, Any?>
 ): Any? {
     val argumentValue = argumentMap[argumentName]
+    val isJSON = param.findAnnotation<GraphQLType>()?.typeName == "JSON"
     return when {
         type.isOptionalInputType -> {
             val paramType = type.arguments.first().type!!
@@ -78,14 +79,12 @@ internal fun convertArgumentValue(
                     OptionalInput.Defined(null)
                 }
                 else -> {
-                    val value = convertValue(paramType, argumentValue)
+                    val value = if (isJSON) argumentValue else convertValue(paramType, argumentValue)
                     OptionalInput.Defined(value)
                 }
             }
         }
-        param.findAnnotation<GraphQLType>()?.typeName == "JSON" -> {
-            argumentMap[argumentName]
-        }
+        isJSON -> argumentValue
         else -> convertValue(type, argumentValue)
     }
 }

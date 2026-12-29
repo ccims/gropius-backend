@@ -12,6 +12,8 @@ import gropius.repository.architecture.IMSRepository
 import gropius.repository.findById
 import gropius.repository.template.IMSTemplateRepository
 import gropius.service.common.NamedNodeService
+import gropius.service.sync.SyncFieldGuardService
+import gropius.dto.input.orElse
 import gropius.service.template.TemplateService
 import gropius.service.template.TemplatedNodeService
 import gropius.service.user.permission.IMSPermissionService
@@ -27,6 +29,8 @@ import org.springframework.stereotype.Service
  * @param imsPermissionService used to create the initial permission for a created [IMS]
  * @param imsTemplateRepository used to get [IMSTemplate]s by id
  * @param templatedNodeService service used to update templatedFields
+ * @param templateService used to validate the template usage
+ * @param syncFieldGuardService checks IMSUser references in templated fields
  */
 @Service
 class IMSService(
@@ -34,7 +38,8 @@ class IMSService(
     private val imsPermissionService: IMSPermissionService,
     private val imsTemplateRepository: IMSTemplateRepository,
     private val templatedNodeService: TemplatedNodeService,
-    private val templateService: TemplateService
+    private val templateService: TemplateService,
+    private val syncFieldGuardService: SyncFieldGuardService
 ) : NamedNodeService<IMS, IMSRepository>(repository) {
 
     /**
@@ -55,6 +60,7 @@ class IMSService(
         )
         val template = imsTemplateRepository.findById(input.template)
         val templatedFields = templatedNodeService.validateInitialTemplatedFields(template, input)
+        syncFieldGuardService.validateImsUserReferences(template, templatedFields, templatedFields.keys, null)
         val ims = IMS(input.name, input.description, templatedFields)
         templateService.validateTemplateUsage(template)
         ims.template().value = template
@@ -79,6 +85,9 @@ class IMSService(
             ims, Permission(NodePermission.ADMIN, authorizationContext), "update the IMS"
         )
         templatedNodeService.updateTemplatedFields(ims, input, false)
+        syncFieldGuardService.validateImsUserReferences(
+            ims.template().value, ims.templatedFields, input.templatedFields.orElse(emptyList()).map { it.name }, ims
+        )
         imsPermissionService.updatePermissionsOfNode(
             ims, input.addedPermissions, input.removedPermissions, authorizationContext
         )

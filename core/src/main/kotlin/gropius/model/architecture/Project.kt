@@ -1,6 +1,8 @@
 package gropius.model.architecture
 
 import com.expediagroup.graphql.generator.annotations.GraphQLDescription
+import com.expediagroup.graphql.generator.annotations.GraphQLIgnore
+import com.expediagroup.graphql.generator.annotations.GraphQLType
 import gropius.authorization.RELATED_TO_NODE_PERMISSION_RULE
 import gropius.model.architecture.layout.Layout
 import gropius.model.architecture.layout.RelationLayout
@@ -10,6 +12,9 @@ import gropius.model.user.permission.NodePermission
 import gropius.model.user.permission.NodeWithPermissions
 import gropius.model.user.permission.ProjectPermission
 import io.github.graphglue.model.*
+import org.springframework.beans.factory.annotation.Autowired
+import tools.jackson.databind.JsonNode
+import tools.jackson.databind.ObjectMapper
 import java.net.URI
 
 @DomainNode("projects", searchQueryName = "searchProjects")
@@ -45,6 +50,28 @@ class Project(
         const val RELATION = "RELATION"
         const val VIEW = "VIEW"
         const val DEFAULT_VIEW = "DEFAULT_VIEW"
+    }
+
+    /**
+     * The issue propagation rules as JSON, null if not configured
+     */
+    @property:GraphQLIgnore
+    var propagationConfig: String? = null
+
+    @GraphQLDescription(
+        """The rules by which Issues propagate through the architecture graph of this project.
+        A JSON document with the keys `version`, `schemas`, `interComponentRules` and `intraComponentRules`.
+        Templates, types and states are referenced by id and might not exist anymore.
+        Null if no rules are configured.
+        """
+    )
+    @GraphQLType("JSON")
+    fun propagationConfig(
+        @Autowired
+        @GraphQLIgnore
+        objectMapper: ObjectMapper
+    ): JsonNode? {
+        return propagationConfig?.let { objectMapper.readTree(it) }
     }
 
     @NodeRelationship(COMPONENT, Direction.OUTGOING)

@@ -1,6 +1,7 @@
 package gropius.service.architecture
 
 import gropius.model.architecture.*
+import gropius.model.issue.AggregatedIssue
 import gropius.model.template.ComponentTemplate
 import gropius.model.template.InterfaceSpecificationDerivationCondition
 import gropius.model.template.InterfaceSpecificationTemplate
@@ -32,6 +33,13 @@ class ComponentGraphUpdater(updateContext: NodeBatchUpdater = NodeBatchUpdateCon
      * Helper for updating aggregated issues
      */
     val issueAggregationUpdater = IssueAggregationUpdater(updateContext)
+
+    /**
+     * `true` if any [AggregatedIssue] was created or updated.
+     * [issueAggregationUpdater] does not keep both sides of all relationships up to date in [cache], therefore
+     * the changes should be saved before an independent change is handled.
+     */
+    val hasUpdatedAggregatedIssues get() = internalUpdatedNodes.any { it is AggregatedIssue }
 
     /**
      * Deletes a [Component]
@@ -245,6 +253,7 @@ class ComponentGraphUpdater(updateContext: NodeBatchUpdater = NodeBatchUpdateCon
     /**
      * Called after a [Relation] has been created
      * Handles the derivation of [InterfaceSpecificationVersion]s
+     * Can be called for multiple [Relation]s before saving, as long as [hasUpdatedAggregatedIssues] is `false`
      *
      * @param relation the [Relation] which was created
      */
@@ -253,6 +262,9 @@ class ComponentGraphUpdater(updateContext: NodeBatchUpdater = NodeBatchUpdateCon
         lockIncomingAndOutgoingRelationPartners(relation.start(cache).value)
         lockIncomingAndOutgoingRelationPartners(relation.end(cache).value)
         addForUpdatedRelationTransitive(relation)
+        // makes the relation visible to relations created later on with the same updater
+        relation.start(cache).value.outgoingRelations(cache) += relation
+        relation.end(cache).value.incomingRelations(cache) += relation
     }
 
     /**

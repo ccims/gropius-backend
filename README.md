@@ -8,6 +8,11 @@ The backend of the Gropius system.
 Provides all services a Gropius backend uses, and modules used by those services.
 For a description of all modules, see [Modules](./modules).
 
+The issue sync services (sync engine, GitHub/Gitea/GitLab adapters) live in the separate
+[gropius-sync](https://github.com/ccims/gropius-sync) repository, the Sync Lab in
+[gropius-sync-lab](https://github.com/ccims/gropius-sync-lab). They access the backend only through the
+internal GraphQL API of the `api-sync` module.
+
 ## Running the backend
 
 https://github.com/ccims/gropius provides both a production and development setup of all services of the backend using docker-compose.

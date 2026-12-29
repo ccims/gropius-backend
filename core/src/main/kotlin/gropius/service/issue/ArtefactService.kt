@@ -110,6 +110,9 @@ class ArtefactService(
     suspend fun deleteArtefact(authorizationContext: GropiusAuthorizationContext, input: DeleteNodeInput) {
         input.validate()
         val artefact = repository.findById(input.id)
+        checkPermission(
+            artefact, Permission(TrackablePermission.MANAGE_ARTEFACTS, authorizationContext), "manage Artefacts"
+        )
         artefact.referencingComments().clear()
         val now = OffsetDateTime.now()
         val user = getUser(authorizationContext)

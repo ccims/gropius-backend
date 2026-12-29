@@ -173,7 +173,7 @@ class ComponentVersionService(
         component: Component, input: ComponentVersionInput, updateContext: NodeBatchUpdateContext
     ): ComponentVersion {
         input.validate()
-        val template = component.template().value.componentVersionTemplate().value
+        val template = component.template(updateContext.cache).value.componentVersionTemplate(updateContext.cache).value
         val templatedFields = templatedNodeService.validateInitialTemplatedFields(template, input)
         val componentVersion = ComponentVersion(input.version, input.tags, templatedFields)
         componentVersion.template().value = template

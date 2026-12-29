@@ -76,6 +76,29 @@ class IssueMutations(
     }
 
     @GraphQLDescription(
+        """Publishes an Issue to an IMSProject: the sync may export it there even if the IMSProject only accepts
+        local content (sync export policy LOCAL_ONLY). Requires MANAGE_ISSUES on the Issue and READ on the IMSProject,
+        the IMSProject must sync a Trackable the Issue is on.
+        """
+    )
+    @AutoPayloadType("The updated Issue")
+    suspend fun publishIssueToIMSProject(
+        @GraphQLDescription("Defines the Issue and the IMSProject")
+        input: PublishIssueToIMSProjectInput, dfe: DataFetchingEnvironment
+    ): Issue {
+        return issueService.publishIssueToIMSProject(dfe.gropiusAuthorizationContext, input)
+    }
+
+    @GraphQLDescription("Revokes publishIssueToIMSProject. Requires MANAGE_ISSUES on the Issue.")
+    @AutoPayloadType("The updated Issue")
+    suspend fun unpublishIssueFromIMSProject(
+        @GraphQLDescription("Defines the Issue and the IMSProject")
+        input: PublishIssueToIMSProjectInput, dfe: DataFetchingEnvironment
+    ): Issue {
+        return issueService.unpublishIssueFromIMSProject(dfe.gropiusAuthorizationContext, input)
+    }
+
+    @GraphQLDescription(
         """Creates a new Label on at least one Trackable. Requires MANAGE_LABELS on all provided Trackables.
         """
     )

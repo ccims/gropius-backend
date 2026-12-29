@@ -46,4 +46,12 @@ class IssueComment(
     @FilterProperty
     val referencedArtefacts by NodeSetProperty<Artefact>()
 
+    @property:GraphQLDescription(
+        """Family identity of the IssueComment (origin id), set by the sync for imported comments.
+        Null for comments created in this Gropius instance (origin `gropius:<instanceId>:comment:<id>`).
+        """
+    )
+    @FilterProperty
+    var origin: String? = null
+
 }
